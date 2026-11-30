@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+datasets/
+outputs/
+third_party/
+.stbn/
+*.pt
+*.ply
+*.mp4
+*.zip
+.DS_Store

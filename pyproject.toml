@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "viewfinder-gs"
+version = "0.1.0"
+description = "Active View Planning (Next-Best-View) RL environment, benchmark arena, and live capture coach powered by perf-gs"
+readme = "README.md"
+license = {file = "LICENSE"}
+requires-python = ">=3.10,<3.14"
+keywords = [
+    "reinforcement-learning",
+    "gaussian-splatting",
+    "active-view-planning",
+    "next-best-view",
+    "gymnasium",
+    "3dgs",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Multimedia :: Graphics :: 3D Rendering",
+]
+dependencies = [
+    "gymnasium>=1.0",
+    "numpy>=1.26",
+    "pillow",
+    "scipy",
+]
+
+[project.scripts]
+viewfinder-ui = "viewfinder_gs.bridge.server:main"
+viewfinder-arena = "viewfinder_gs.arena.cli:main"
+
+[project.optional-dependencies]
+rl = [
+    "sb3-contrib>=2.3",
+    "stable-baselines3>=2.3",
+    "torch>=2.3",
+]
+dev = [
+    "pytest",
+    "ruff",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = [
+    "gpu: tests requiring a Vulkan GPU and downloaded COLMAP dataset",
+]

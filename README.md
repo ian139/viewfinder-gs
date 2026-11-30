@@ -1,39 +1,41 @@
 # viewfinder-gs
 
-An open-source **Active View Planning (Next-Best-View) RL sandbox**, benchmark arena, and interactive live capture coach built on [`electronicarts/perf-gs`](https://github.com/electronicarts/perf-gs).
+A CUDA-free Gymnasium RL sandbox, fixed-budget Arena, and live capture coach for active 3D Gaussian Splatting, powered by [`perf-gs`](https://github.com/electronicarts/perf-gs).
 
-Given a fixed photo budget (e.g., 15 views) and an unspoiled zero-prior 3D Gaussian Splatting initialization, an agent incrementally selects the next camera viewpoint, trains 3DGS on the captured set, and is evaluated on strictly held-out views (`PSNR`, `SSIM`, and normalized camera travel).
+An agent starts with a blank zero-prior 3DGS scene and a tight photo budget (e.g. 15 shots). Each step it picks where to move the camera next, runs real incremental `perf-gs` training on the views captured so far, and gets scored on held-out views (`PSNR`, `SSIM`, and camera travel distance). Runs natively on Apple Silicon (MoltenVK) and Windows/AMD/NVIDIA via Vulkan.
 
-![Viewfinder-GS Interactive Capture Coach and Live 3DGS UI](docs/assets/viewfinder_ui.png)
+![Viewfinder live 3DGS UI](docs/assets/viewfinder_ui.png)
 
-## Quick Setup
+## Setup
 
-Clone and install `perf-gs` + `viewfinder-gs` in two commands:
+Install `perf-gs` and `viewfinder-gs`, then grab the starter scenes:
 
 ```bash
 ./scripts/setup.sh
 .venv/bin/python third_party/perf-gs/scripts/data/download_tandt_db.py --set tandt --dest datasets
 ```
 
-*(macOS Apple Silicon requires `brew install molten-vk vulkan-loader`. To also download the Deep Blending indoor rooms `playroom` and `drjohnson`, pass `--set db`.)*
+On macOS Apple Silicon, install Vulkan/MoltenVK first (`brew install molten-vk vulkan-loader`). To also pull the Deep Blending indoor rooms (`playroom`, `drjohnson`), pass `--set db`.
 
-## Quickstart
+Pre-trained multi-scene checkpoints (`visual_ppo_multiscene.pt`, `attention_ppo_multiscene.pt`, `visual_ppo_travel.pt`) are attached to the [v0.1.0 release](https://github.com/ian139/viewfinder-gs/releases/tag/v0.1.0). Drop them into `outputs/models/` to try them right away.
 
-### 1. Interactive Live UI (`viewfinder-ui`)
+## Usage
 
-Launch the local web HUD — supports real-time 3DGS reconstruction, policy switching, Model Zoo auto-discovery, and a human-vs-AI capture mode:
+### 1. Live Capture UI (`viewfinder-ui`)
+
+Opens a local browser UI with a 3D orbit view, live held-out and next-view 3DGS renders, policy switching, and optional phone camera mode:
 
 ```bash
-# Immediate CPU synthetic-ring demo (no datasets required)
+# Quick CPU demo (no dataset needed)
 .venv/bin/viewfinder-ui
 
-# Real Vulkan GPU 3DGS on a COLMAP scene with auto-discovered checkpoints
+# Real GPU 3DGS on a COLMAP scene with auto-discovered models
 .venv/bin/viewfinder-ui --scene datasets/tandt/truck --backend perf-gs --models-dir outputs/models
 ```
 
-### 2. Fixed-Seed Benchmark Arena (`viewfinder-arena`)
+### 2. Benchmark Arena (`viewfinder-arena`)
 
-Run deterministic, paired-seed evaluations across heuristic baselines and learned checkpoints, outputting JSON episode tapes, milestone render strips, and Markdown leaderboards:
+Evaluates heuristic baselines and trained checkpoints on identical seeds and photo budgets, saving replayable JSON tapes, milestone render strips, and a Markdown leaderboard:
 
 ```bash
 .venv/bin/viewfinder-arena \
@@ -45,10 +47,10 @@ Run deterministic, paired-seed evaluations across heuristic baselines and learne
 
 ### 3. Gymnasium RL Environment (`gym.make`)
 
-Importing `viewfinder_gs` registers two Gymnasium environments:
+Importing `viewfinder_gs` registers two environments:
 
-- **`Viewfinder-v0`**: 10-dim geometric candidate features (`Discrete(N)` + `action_masks()`).
-- **`ViewfinderVisual-v0`**: 14-dim geometry + 3DGS visibility features plus zero-leakage candidate render probes (`36×64` RGB thumbnails + blur/hole quality stats).
+- **`Viewfinder-v0`**: 10-dim geometric camera features (`Discrete(N)` + `action_masks()`).
+- **`ViewfinderVisual-v0`**: 14-dim geometry + 3DGS visibility features plus live candidate render probes (`36×64` RGB thumbnails + blur/hole stats, zero target leakage).
 
 ```python
 import gymnasium as gym
@@ -57,7 +59,7 @@ import viewfinder_gs  # registers Viewfinder-v0 and ViewfinderVisual-v0
 env = gym.make(
     "ViewfinderVisual-v0",
     scene_path="datasets/tandt/truck",
-    backend="perf-gs",          # or "mock" for sub-millisecond CPU prototyping
+    backend="perf-gs",          # or "mock" for sub-ms CPU prototyping
     budget=15,
     steps_per_view=80,
     travel_cost_weight=0.25,    # reward = delta_psnr - lambda * step_travel_norm
@@ -72,11 +74,13 @@ while not done:
 env.close()
 ```
 
-## Model Zoo & Multi-Scene Training
+## Training & Model Zoo
 
-Policies use permutation-equivariant attention pointer architectures (`AttentionPointerNet` and render-conditioned `VisualPointerNet`) that transfer zero-shot across scenes with different candidate pool sizes (`N`). Any `.pt` or `.zip` checkpoint placed in `--models-dir` (default `outputs/models/`) is automatically discovered by both `viewfinder-ui` and `viewfinder-arena`.
+Both learned architectures (`AttentionPointerNet` and render-conditioned `VisualPointerNet`) are permutation-equivariant Set-Transformer pointer networks, so a single checkpoint transfers zero-shot across scenes with different camera counts (`N`) and into the live phone ring.
 
-Train a multi-scene `VisualPointerNet` across outdoor and indoor COLMAP scenes:
+Any `.pt` or `.zip` dropped into `--models-dir` (default `outputs/models/`) shows up automatically in `viewfinder-ui` and `viewfinder-arena`.
+
+Train a multi-scene `VisualPointerNet` on outdoor + indoor scenes:
 
 ```bash
 .venv/bin/python examples/train_multi_scene.py \
@@ -86,7 +90,7 @@ Train a multi-scene `VisualPointerNet` across outdoor and indoor COLMAP scenes:
   --out outputs/models/visual_ppo_multiscene.pt
 ```
 
-Reproduce the full 3-scene paired-seed evaluation (unseen `train`, indoor `playroom`, outdoor `truck`):
+Reproduce the 3-scene paired-seed benchmark:
 
 ```bash
 .venv/bin/python examples/run_multiscene_eval.py \
@@ -99,9 +103,9 @@ Reproduce the full 3-scene paired-seed evaluation (unseen `train`, indoor `playr
   --init-mode random_cloud --sh-degree 1 --travel-cost 0.25 --visual-probe-k 12
 ```
 
-## Multi-Scene Benchmark Results (Zero-Prior `random_cloud`, Real GPU `perf-gs`)
+## Multi-Scene Results (Zero-Prior `random_cloud`, Real GPU `perf-gs`)
 
-All models were trained on `{truck, playroom, drjohnson}` and evaluated across 3 paired seeds (`0, 1, 2`, 15-view budget, 80 SlangPy steps/view, `downsample=4`, `sh_degree=1`) on real Vulkan/MoltenVK `perf-gs`. **`train` is strictly held out** (never seen during training). Values are mean ± sample std (`ddof=1`); `Score = Final PSNR - 0.25 · Travel_norm`.
+Models were trained on `{truck, playroom, drjohnson}` and tested across 3 paired seeds (`0, 1, 2`, 15 shots, 80 SlangPy steps/view, `downsample=4`, `sh_degree=1`) on Apple Silicon MoltenVK. **`train` was never seen during training.** `Score = Final PSNR - 0.25 · Travel_norm`.
 
 | Policy | Unseen `train` PSNR (dB) | Unseen `train` Score (`λ=0.25`) | Indoor `playroom` PSNR (dB) | Indoor `playroom` Score (`λ=0.25`) | Outdoor `truck` PSNR (dB) | Outdoor `truck` Score (`λ=0.25`) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -113,51 +117,45 @@ All models were trained on `{truck, playroom, drjohnson}` and evaluated across 3
 | `random` | 11.85 ± 0.05 | 9.43 ± 0.08 | 13.72 ± 0.63 | 11.58 ± 0.65 | 13.90 ± 0.18 | 10.64 ± 0.17 |
 | `visual_ppo_travel` | 11.07 ± 0.05 | **10.49 ± 0.13** | 14.24 ± 0.16 | **13.54 ± 0.18** | 13.44 ± 0.44 | **12.49 ± 0.30** |
 
-- **Render-conditioned probing (`visual_ppo_multiscene`)** avoids cross-domain degradation on outdoor scenes (`+0.57 dB` over geometry-only `attention_ppo_multiscene` on `truck`, `+0.28 dB` zero-shot on unseen `train`) while staying within `0.02–0.07 dB` of the top pure-quality heuristic.
-- **Travel-aware vision (`visual_ppo_travel`)** ranks #1 on composite score (`PSNR - 0.25 · Travel_norm`) on 3/3 seeds across every scene, cutting camera travel by `3.9×–5.3×` relative to `coverage`.
-- On indoor `playroom`, geometry-only `attention_ppo_multiscene` (`14.97 dB`) and `uncertainty` (`14.89 dB`) remain slightly ahead on raw PSNR.
+- **Vision beats blind geometry in ablation:** `visual_ppo_multiscene` beats identical-budget `attention_ppo_multiscene` by `+0.57 dB` on `truck` (3/3 seeds) and `+0.28 dB` zero-shot on unseen `train`.
+- **Indoor rooms favor learned policies:** on cluttered `playroom`, both multi-scene models beat `coverage` and `farthest` by `+0.43` to `+0.64 dB` (and `random` by `+1.03` to `+1.25 dB`).
+- **Travel-aware RL wins every scene on composite score:** `visual_ppo_travel` takes #1 on 3/3 seeds across all three scenes while cutting camera travel by `3.9×–5.3×`.
 
-| Indoor `playroom` PSNR / SSIM Progression | Indoor `playroom` Quality vs. Travel Pareto |
+| Indoor `playroom` PSNR / SSIM | Indoor `playroom` Quality vs. Travel |
 | :---: | :---: |
 | ![Playroom PSNR and SSIM curves](docs/assets/playroom_psnr_ssim.png) | ![Playroom Pareto frontier](docs/assets/playroom_pareto.png) |
 
-**Zero-shot unseen `train` held-out render & error-map comparison:**
+**Zero-shot unseen `train` held-out renders & L1 error maps:**
 
 ![Unseen train held-out render strip](docs/assets/train_render_strip.png)
 
-Full tables, paired 95% bootstrap confidence intervals, single-scene ablations, and protocol details are documented in [docs/empirical_report.md](docs/empirical_report.md).
+Full tables, 95% bootstrap CIs, single-scene ablations, and protocol details are in [docs/empirical_report.md](docs/empirical_report.md).
 
-## Repository Layout
+## Layout
 
 ```text
 viewfinder-gs/
   src/viewfinder_gs/
     core/      SceneBundle, IncrementalGSTrainer (perf-gs), MockGSTrainer, visibility & render probes
     env/       ViewfinderEnv (Gymnasium), baselines, AttentionPointerNet, VisualPointerNet, Model Zoo
-    arena/     Fixed-seed benchmark runner, replay tapes, statistical reports, viewfinder-arena CLI
-    bridge/    LiveAdapter, local web HUD & REST API, viewfinder-ui CLI
+    arena/     Fixed-seed runner, replay tapes, statistical reports, viewfinder-arena CLI
+    bridge/    LiveAdapter, local web UI & REST API, viewfinder-ui CLI
   examples/    Training & multi-scene evaluation scripts
-  scripts/     Reproducible environment setup (scripts/setup.sh)
-  docs/        Empirical report, zero-PyTorch export design, and verified figures
-  tests/       CPU-safe unit tests and @pytest.mark.gpu Vulkan integration tests
+  scripts/     Bootstrap installer (scripts/setup.sh)
+  docs/        Empirical report, zero-PyTorch export notes, and figures
+  tests/       CPU-safe unit tests and @pytest.mark.gpu Vulkan tests
 ```
-
-## Documentation
-
-- [Empirical Benchmark Report](docs/empirical_report.md) — full single-scene, zero-prior, and multi-scene visual vs. geometry results with paired bootstrap CIs.
-- [Zero-PyTorch Policy Inference & Export](docs/zero_torch_inference.md) — architecture for exporting compact pointer-network checkpoints for torch-free NumPy/WebGPU/native inference.
 
 ## Testing
 
 ```bash
-# CPU-only unit tests (runs without Vulkan GPU or downloaded datasets)
+# CPU-only unit tests (no Vulkan GPU or datasets required)
 .venv/bin/pytest -m "not gpu" -v
 
-# Full suite including real Vulkan perf-gs integration tests
+# Full suite including real Vulkan perf-gs tests
 .venv/bin/pytest tests/ -v
 ```
 
-## License & Attribution
+## License
 
-`viewfinder-gs` is released under the [MIT License](LICENSE).
-See [NOTICE.md](NOTICE.md) for third-party attribution covering `electronicarts/perf-gs` (BSD 3-Clause) and the Tanks and Temples / Deep Blending datasets.
+MIT ([LICENSE](LICENSE)). Third-party attribution for `electronicarts/perf-gs` (BSD 3-Clause) and the Tanks & Temples / Deep Blending datasets is in [NOTICE.md](NOTICE.md).

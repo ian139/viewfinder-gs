@@ -31,6 +31,11 @@ Opens a local browser UI with a 3D orbit view, live held-out and next-view 3DGS 
 
 # Real GPU 3DGS on a COLMAP scene with auto-discovered models
 .venv/bin/viewfinder-ui --scene datasets/tandt/truck --backend perf-gs --models-dir outputs/models
+
+# Let players switch between several scenes (start screen and research toolbar)
+.venv/bin/viewfinder-ui --scene datasets/tandt/truck \
+  --scenes datasets/tandt/train datasets/db/playroom datasets/db/drjohnson \
+  --backend perf-gs --models-dir outputs/models
 ```
 
 In game mode you can play 15, 30, 45 or 60 photos against AI opponents. After a round, **Build final HD splats** runs a proper reconstruction on each side's photos (see [How many photos make a usable splat?](#how-many-photos-make-a-usable-splat)) and labels each result usable or not. During a round, **Can I stop now?** runs a leave-some-out self-check on your own photos and tells you when more photos have stopped helping.

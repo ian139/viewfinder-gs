@@ -383,6 +383,7 @@ HUD_HTML = """<!DOCTYPE html>
     <span class="meta" id="sceneMeta"></span>
   </div>
   <div class="controls coach-only">
+    <select id="sceneSelect" aria-label="Scene" hidden></select>
     <select id="policySelect" aria-label="Policy"></select>
     <span class="counter" id="counter" title="Shots captured">&ndash; / &ndash;</span>
     <button id="captureBtn" class="primary" type="button">Capture</button>
@@ -478,6 +479,10 @@ HUD_HTML = """<!DOCTYPE html>
     <li><span><b>Score points</b> each time your 3D model gets closer to a hidden real photo (shown under the 3D view). Long walks between photos cost a few points.</span></li>
     <li><span>Your opponent already played this exact scene. <b>Beat its score</b> after the same number of photos.</span></li>
   </ol>
+  <div id="sceneWrap" hidden>
+    <div class="sec-label" id="sceneLabel">Scene</div>
+    <div class="budget-pick" id="scenePick" role="group" aria-labelledby="sceneLabel"></div>
+  </div>
   <div class="sec-label" id="budgetLabel">Number of photos</div>
   <div class="budget-pick" role="group" aria-labelledby="budgetLabel">
     <button type="button" data-budget="15" aria-pressed="false">15</button>
@@ -565,6 +570,7 @@ const el = {
   stage: $("stage"),
   meta: $("sceneMeta"),
   policy: $("policySelect"),
+  scene: $("sceneSelect"),
   counter: $("counter"),
   capture: $("captureBtn"),
   auto: $("autoBtn"),
@@ -711,6 +717,7 @@ function updateControls() {
   el.capture.disabled = locked || done;
   el.reset.disabled = locked;
   el.policy.disabled = locked;
+  el.scene.disabled = locked;
   el.auto.disabled = !autoOn && (busy || done);
   el.play.disabled = locked;
   el.hint.disabled = busy || done || !ghost || !!match || hintShown();
@@ -728,6 +735,82 @@ el.capture.addEventListener("click", () => {
 el.reset.addEventListener("click", () => run("/api/reset", { policy: el.policy.value }));
 
 el.policy.addEventListener("change", () => run("/api/policy", { policy: el.policy.value, reset: true }));
+
+// ---------------------------------------------------------------- scenes
+
+const SCENE_LABELS = {
+  truck: ["Truck", "outdoor object"],
+  train: ["Train", "outdoor object"],
+  playroom: ["Playroom", "indoor room"],
+  drjohnson: ["Dr Johnson", "indoor room"],
+};
+function sceneLabel(key, long) {
+  const l = SCENE_LABELS[key];
+  if (!l) return key;
+  return long ? l[0] + " \u00b7 " + l[1] : l[0];
+}
+
+async function loadPoints() {
+  try { points = (await api("/api/pointcloud")).points || []; } catch (_) { points = []; }
+}
+
+function syncScenes() {
+  const list = (state && state.scenes) || [];
+  el.scene.hidden = list.length < 2;
+  $("sceneWrap").hidden = list.length < 2;
+  if (Array.from(el.scene.options).map((o) => o.value).join() !== list.join()) {
+    el.scene.replaceChildren(...list.map((k) => {
+      const o = document.createElement("option");
+      o.value = k;
+      o.textContent = sceneLabel(k, true);
+      return o;
+    }));
+  }
+  if (state && state.scene_key) el.scene.value = state.scene_key;
+}
+
+function renderScenePick() {
+  const list = (state && state.scenes) || [];
+  $("scenePick").replaceChildren(...list.map((k) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.dataset.scene = k;
+    b.textContent = sceneLabel(k, false);
+    b.title = sceneLabel(k, true);
+    b.setAttribute("aria-pressed", String(state && k === state.scene_key));
+    b.addEventListener("click", () => chooseScene(k));
+    return b;
+  }));
+}
+
+async function chooseScene(key) {
+  if (busy || !state || key === state.scene_key) return;
+  const pick = $("scenePick");
+  const btns = pick.querySelectorAll("button");
+  btns.forEach((b) => { b.disabled = true; });
+  const target = pick.querySelector('[data-scene="' + key + '"]');
+  if (target) target.textContent = "Loading\u2026";
+  setBusy(true, "Loading " + sceneLabel(key, false) + "\u2026", "Preparing the photos and the 3D trainer");
+  setNote("");
+  try {
+    state = await api("/api/scene", { scene: key, budget: play ? gameBudget : undefined });
+    ghost = null;
+    match = null;
+    await loadPoints();
+  } catch (err) {
+    setNote(err.message);
+  } finally {
+    setBusy(false);
+  }
+  render();
+  if (el.intro.open) {
+    renderScenePick();
+    const best = readBest();
+    el.introBest.textContent = best === null ? "" : "Your best on this scene: " + best + " pts";
+  }
+}
+
+el.scene.addEventListener("change", () => chooseScene(el.scene.value));
 
 // ---------------------------------------------------------------- game mode
 
@@ -848,6 +931,7 @@ function openIntro() {
     chosenOpp = def ? def.spec : null;
   }
   el.introBudget.textContent = gameBudget + " photos";
+  renderScenePick();
   document.querySelectorAll(".budget-pick [data-budget]").forEach((b) => {
     b.setAttribute("aria-pressed", String(Number(b.dataset.budget) === gameBudget));
   });
@@ -1311,6 +1395,7 @@ function devicePose() {
 function render() {
   if (!state) return;
   syncPolicies();
+  syncScenes();
   placePreviews();
   if (play) renderGame();
 
@@ -2188,11 +2273,8 @@ if (window.matchMedia) {
 }
 
 (async () => {
-  const loadPoints = api("/api/pointcloud")
-    .then((d) => { points = d.points || []; })
-    .catch(() => { points = []; });
   try {
-    const [s] = await Promise.all([api("/api/state"), loadPoints]);
+    const [s] = await Promise.all([api("/api/state"), loadPoints()]);
     if (ghost) return;  // a round already started while we were loading
     state = s;
     gameBudget = Math.max(2, state.budget || 10);

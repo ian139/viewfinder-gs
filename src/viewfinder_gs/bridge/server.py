@@ -346,6 +346,7 @@ class LiveCoachSession:
         eval_subsample: int | None = 8,
         init_mode: str = "random_cloud",
         sh_degree: int = 1,
+        scenes: Sequence[str | Path] = (),
     ) -> None:
         if backend not in {"mock", "perf-gs"}:
             raise ValueError(f"Unsupported backend={backend!r}; expected 'mock' or 'perf-gs'.")
@@ -376,6 +377,10 @@ class LiveCoachSession:
 
         self._scene: Any = None
         self._trainer: Any = None
+        # Scenes the player may switch between (by name). The startup scene is always included.
+        self._scenes: dict[str, Path] = {}
+        for sp in [*([self._scene_path] if self._scene_path is not None else []), *map(Path, scenes)]:
+            self._scenes.setdefault(sp.name, sp)
         self._witness_cam_idx: int | None = None
         self._injected_policy = policy
         self._policy_cache: dict[str, BasePolicy] = {}
@@ -403,36 +408,7 @@ class LiveCoachSession:
         if self.policy_spec in self._alias_to_spec:
             self.policy_spec = self._alias_to_spec[self.policy_spec]
 
-        if self._scene_path is not None:
-            from viewfinder_gs.core.scene import SceneBundle
-
-            self._scene = SceneBundle.load(
-                self._scene_path,
-                downsample=self._downsample,
-                load_images=True,
-            )
-            if self._scene.eval_indices:
-                self._witness_cam_idx = int(
-                    self._scene.eval_indices[len(self._scene.eval_indices) // 2]
-                )
-            if self.backend == "perf-gs":
-                from viewfinder_gs.core.trainer import IncrementalGSTrainer
-
-                self._trainer = IncrementalGSTrainer(
-                    self._scene,
-                    max_splats=self._max_splats,
-                    eval_subsample=self._eval_subsample,
-                    init_mode=self._init_mode,
-                    sh_degree=self._sh_degree,
-                )
-            else:
-                from viewfinder_gs.core.mock import MockGSTrainer
-
-                self._trainer = MockGSTrainer(
-                    self._scene,
-                    max_splats=self._max_splats,
-                    eval_subsample=self._eval_subsample,
-                )
+        self._load_scene_unlocked(self._scene_path)
 
         self.adapter: LiveAdapter = self._build_adapter(
             policy if policy is not None else self._get_or_create_policy(self.policy_spec)
@@ -451,6 +427,59 @@ class LiveCoachSession:
         self.recommendation: CoachingInstruction | None = None
 
         self.reset()
+
+    def _load_scene_unlocked(self, scene_path: Path | None) -> None:
+        """(Re)load a scene and its trainer, dropping everything tied to the previous one."""
+        if self._trainer is not None:
+            self._trainer.close()
+            self._trainer = None
+        self._scene = None
+        self._witness_cam_idx = None
+        self._scene_path = scene_path
+        self._render_cache = {}
+        self._pointcloud_cache = None
+        self._match = None
+        self._match_pngs = {}
+        self._match_splats = {}
+        self._ghost = None
+        self._ceiling = None
+        self._ready_hist = []
+        if scene_path is None:
+            return
+        from viewfinder_gs.core.scene import SceneBundle
+
+        self._scene = SceneBundle.load(scene_path, downsample=self._downsample, load_images=True)
+        if self._scene.eval_indices:
+            self._witness_cam_idx = int(self._scene.eval_indices[len(self._scene.eval_indices) // 2])
+        if self.backend == "perf-gs":
+            from viewfinder_gs.core.trainer import IncrementalGSTrainer
+
+            self._trainer = IncrementalGSTrainer(
+                self._scene,
+                max_splats=self._max_splats,
+                eval_subsample=self._eval_subsample,
+                init_mode=self._init_mode,
+                sh_degree=self._sh_degree,
+            )
+        else:
+            from viewfinder_gs.core.mock import MockGSTrainer
+
+            self._trainer = MockGSTrainer(
+                self._scene, max_splats=self._max_splats, eval_subsample=self._eval_subsample
+            )
+
+    def switch_scene(
+        self, scene: str, *, budget: int | None = None, seed: int | None = None
+    ) -> dict[str, Any]:
+        """Load another registered scene (by name) and start a fresh capture on it."""
+        with self._lock:
+            if scene not in self._scenes:
+                raise ValueError(f"Unknown scene {scene!r}; choose one of {sorted(self._scenes)}.")
+            path = self._scenes[scene]
+            if path != self._scene_path:
+                self._load_scene_unlocked(path)
+                self._bump_version_unlocked()
+        return self.reset(budget=budget, seed=seed)
 
     def _register_policy_spec(self, spec: str, *, explicit: bool = False) -> str:
         label, _ = _split_labeled_spec(spec)
@@ -1377,6 +1406,8 @@ class LiveCoachSession:
             "init_mode": self._init_mode,
             "sh_degree": self._sh_degree,
             "has_scene": self._scene is not None,
+            "scenes": list(self._scenes),
+            "scene_key": None if self._scene_path is None else self._scene_path.name,
             "state_version": int(self._state_version),
             "policy_name": getattr(self.adapter.policy, "name", self.policy_spec),
             "policy_spec": self.policy_spec,
@@ -1552,6 +1583,12 @@ class _LiveCoachHandler(BaseHTTPRequestHandler):
                         payload.get("opponent"), hints=int(payload.get("hints") or 0)
                     )
                 )
+            elif path == "/api/scene":
+                scene = payload.get("scene")
+                if not scene:
+                    raise ValueError("Missing required 'scene' field.")
+                self._send_json(self.server.session.switch_scene(
+                    str(scene), budget=payload.get("budget"), seed=payload.get("seed")))
             elif path == "/api/ready":
                 self._send_json(self.server.session.readiness())
             elif path == "/api/hd":
@@ -1596,6 +1633,7 @@ def create_server(
     eval_subsample: int | None = 8,
     init_mode: str = "random_cloud",
     sh_degree: int = 1,
+    scenes: Sequence[str | Path] = (),
 ) -> LiveCoachHTTPServer:
     """Create a configured `LiveCoachHTTPServer` ready to call `.serve_forever()`."""
     session = LiveCoachSession(
@@ -1618,6 +1656,7 @@ def create_server(
         eval_subsample=eval_subsample,
         init_mode=init_mode,
         sh_degree=sh_degree,
+        scenes=scenes,
     )
     return LiveCoachHTTPServer((host, int(port)), session)
 
@@ -1633,6 +1672,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--scene",
         default=None,
         help="Optional COLMAP scene directory (e.g., datasets/tandt/truck; defaults to synthetic ring)",
+    )
+    parser.add_argument(
+        "--scenes",
+        nargs="*",
+        default=[],
+        help="Extra COLMAP scene directories the player can switch to from the HUD",
     )
     parser.add_argument(
         "--backend",
@@ -1753,6 +1798,7 @@ def main(argv: list[str] | None = None) -> int:
         eval_subsample=args.eval_subsample,
         init_mode=args.init_mode,
         sh_degree=args.sh_degree,
+        scenes=args.scenes,
     )
     host, port = server.server_address[:2]
     print(f"Viewfinder running at http://{host}:{port}")

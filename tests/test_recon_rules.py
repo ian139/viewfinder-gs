@@ -64,3 +64,34 @@ def test_fps_picks_the_pose_farthest_from_captured() -> None:
     mask = np.array([False, True, True, True])
     assert PoseFPSPolicy().select_action({"candidate_features": feats}, mask) == 2
     assert isinstance(make_policy("fps"), PoseFPSPolicy)
+
+
+def test_live_session_switches_scenes(monkeypatch) -> None:
+    from pathlib import Path
+
+    from conftest import make_synthetic_scene
+
+    from viewfinder_gs.bridge.server import LiveCoachSession
+    from viewfinder_gs.core import scene as scene_mod
+
+    sizes = {"alpha": 40, "beta": 32}
+    monkeypatch.setattr(
+        scene_mod.SceneBundle, "load",
+        classmethod(lambda cls, path, **kw: make_synthetic_scene(name=Path(path).name,
+                                                                n_cameras=sizes[Path(path).name])),
+    )
+    s = LiveCoachSession(scene_path="x/alpha", scenes=["x/beta"], backend="mock", budget=4)
+    try:
+        st = s.get_state()
+        assert st["scenes"] == ["alpha", "beta"] and st["scene_key"] == "alpha"
+        n_alpha = len(st["candidates"])
+        st = s.switch_scene("beta", budget=6)
+        assert st["scene_key"] == "beta" and st["budget"] == 6
+        assert len(st["candidates"]) < n_alpha and st["captured_count"] == 1
+        try:
+            s.switch_scene("gamma")
+            raise AssertionError("unknown scene accepted")
+        except ValueError:
+            pass
+    finally:
+        s.close()

@@ -150,6 +150,8 @@ Which photos you take matters much less than how many: pose-coverage pickers lan
 
 The **stop check** (`cross_check` and `stop_advice` in `core/recon.py`) holds back every 7th captured photo, rebuilds from the rest, and says "stop" once that self-check is good enough and has stopped improving. It was calibrated on 16 capture sequences across the 4 scenes and never said stop before a splat was usable. It is conservative, usually about 20 photos past the true minimum.
 
+**Retraining the RL policy on the final splat** (`--final-recon-iters`) did not beat the simple `fps` planner. An 8-candidate hill-climb on Colab (6.7 compute units) accepted one candidate on the tuning seeds (+0.70 on PSNR + 0.5 × worst-view PSNR). On 16 untouched test runs at 30 photos, that gain shrank to +0.12 (z = 0.36) over the original checkpoint. Against `fps` it scored −0.28 (z = −0.5): better on `playroom` (+2.5), worse on `truck` (−1.2) and `drjohnson` (−2.2). So `fps` stays the default Planner. The RL checkpoints are useful mainly for rooms, where farthest-point picking at 30 photos leaves gaps.
+
 ## Colab tooling
 
 Experiments run on Google Colab GPUs through the [`colab` CLI](https://pypi.org/project/google-colab-cli/). Colab allows 2 concurrent GPU sessions. Jobs run detached on the VM and are polled through a log file, because `colab exec` output streams drop on long jobs.

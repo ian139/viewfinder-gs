@@ -453,20 +453,26 @@ def cmd_confirm(a: argparse.Namespace) -> None:
     w = Worker(f"vf-hc-{a.gpu.lower()}-confirm", a.gpu)
     try:
         evals = {}
-        for tag, ckpt in [("original", Path(st["champion_original"])), ("champion", HC / "champion.pt")]:
+        for tag, ckpt in [("original", Path(st["champion_original"])), ("champion", HC / "champion.pt"),
+                          ("fps", HC / "champion.pt")]:
             job = {"id": f"confirm_{tag}_{st['champion']['id']}", "arch": "visual", "train": False,
                    "init_ckpt": "outputs/hc/champion.pt", "eval_scenes": EVAL_SCENES,
                    "eval_seeds": CONFIRM_SEEDS, "eval_budgets": EVAL_BUDGETS, "travel_cost": TRAVEL_COST,
                    "metric": "final"}
+            if tag == "fps":
+                job["policy"] = "fps"
             res = w.run_job(job, ckpt)
             if not res.get("ok"):
                 raise RuntimeError(res.get("error"))
             evals[tag] = res["eval"]
         cmp_ = compare(evals["original"], evals["champion"])
-        st["confirm"] = {"champion": st["champion"]["id"], "compare": cmp_,
+        vs_fps = compare(evals["fps"], evals["champion"])
+        st["confirm"] = {"champion": st["champion"]["id"], "compare": cmp_, "vs_fps": vs_fps,
+                         "fps": summarize(evals["fps"]),
                          "original": summarize(evals["original"]), "candidate": summarize(evals["champion"])}
         save_state(st)
         log(f"confirm {st['champion']['id']} vs original on fresh seeds: {cmp_}")
+        log(f"confirm {st['champion']['id']} vs fps planner on fresh seeds: {vs_fps}")
     finally:
         w.stop()
 

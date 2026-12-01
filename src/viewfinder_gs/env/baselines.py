@@ -9,13 +9,16 @@ import numpy as np
 
 from viewfinder_gs.env.features import (
     CANDIDATE_FEATURE_DIM_RECON,
+    FEAT_CAPTURED,
     FEAT_DIST_FROM_LAST,
     FEAT_EMPTY_GRID_RATIO,
     FEAT_FRUSTUM_DENSITY,
+    FEAT_LOOK_SLICE,
     FEAT_LOW_OPACITY_RATIO,
     FEAT_MIN_ANGULAR_SEP,
     FEAT_MIN_DIST,
     FEAT_NOVEL_SURFACE_VIS,
+    FEAT_POS_SLICE,
 )
 
 
@@ -76,6 +79,38 @@ class FarthestViewPolicy:
         min_dists = feats[valid, FEAT_MIN_DIST]
         best_local = int(np.argmax(min_dists))
         return int(valid[best_local])
+
+
+class PoseFPSPolicy:
+    """Farthest-point sampling in (position, view-direction) pose space.
+
+    Picks the uncaptured camera whose pose is farthest from every captured pose,
+    i.e. greedy k-center. Shrinking the largest pose gap keeps any angle from being
+    left without a nearby photo, which is what a final splat needs to be usable
+    from every viewpoint (see colab/select_eval.py studies).
+    """
+
+    name: str = "fps"
+
+    def __init__(self, dir_weight: float = 1.0) -> None:
+        self.dir_weight = float(dir_weight)
+
+    def reset(self, seed: int | None = None) -> None:
+        del seed
+
+    def select_action(self, obs: dict[str, np.ndarray], action_mask: np.ndarray) -> int:
+        valid = _valid_indices(action_mask)
+        feats = np.asarray(obs["candidate_features"], dtype=np.float64)
+        pos = feats[:, FEAT_POS_SLICE]
+        look = feats[:, FEAT_LOOK_SLICE]
+        look = look / np.maximum(np.linalg.norm(look, axis=1, keepdims=True), 1e-9)
+        pos = pos / max(float(np.ptp(pos, axis=0).max()), 1e-9)
+        pose = np.concatenate([pos, self.dir_weight * look], axis=1)
+        captured = np.flatnonzero(feats[:, FEAT_CAPTURED] > 0.5)
+        if captured.size == 0:
+            return int(valid[0])
+        d = np.linalg.norm(pose[valid, None, :] - pose[None, captured, :], axis=-1).min(axis=1)
+        return int(valid[int(np.argmax(d))])
 
 
 class CoverageHeuristicPolicy:
@@ -263,6 +298,8 @@ def make_policy(spec: str, seed: int = 0) -> BasePolicy:
     """
     if spec == "random":
         return RandomPolicy(seed=seed)
+    if spec == "fps":
+        return PoseFPSPolicy()
     if spec == "farthest":
         return FarthestViewPolicy()
     if spec == "coverage":

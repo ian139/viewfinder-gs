@@ -131,6 +131,10 @@ class IncrementalGSTrainer:
         stream_targets: bool = False,
         device: Any = None,
         slang_sessions: SlangSessions | None = None,
+        ssim_weight: float = 0.2,
+        opacity_reg: float = 0.0,
+        scale_reg: float = 0.0,
+        band_interval: int | None = None,
     ) -> None:
         if not _HAS_PERF_GS:
             raise ImportError(
@@ -211,9 +215,10 @@ class IncrementalGSTrainer:
             else min(8_000_000, max(2_000_000, self.max_splats * 8))
         )
 
-        band_interval = (
-            max(1, self.lr_horizon // (2 * self.sh_degree)) if self.sh_degree > 0 else self.lr_horizon
-        )
+        if band_interval is None:
+            band_interval = (
+                max(1, self.lr_horizon // (2 * self.sh_degree)) if self.sh_degree > 0 else self.lr_horizon
+            )
         appearance_cfg = AppearanceConfig(sh_degree=self.sh_degree, band_interval=band_interval)
 
         self.pipeline = TrainingPipeline(
@@ -223,8 +228,10 @@ class IncrementalGSTrainer:
             max_splats=self.max_splats,
             max_sort_pairs=resolved_sort_pairs,
             raster_config=RasterConfig(z_near_cull=0.01, cluster_cull=True, mip_enabled=False),
-            loss_config=LossConfig(alpha_weight=0.0, ssim_weight=0.2, l2_weight=0.0),
-            regularization_config=RegularizationConfig(opacity_weight=0.0, scale_weight=0.0),
+            loss_config=LossConfig(alpha_weight=0.0, ssim_weight=float(ssim_weight), l2_weight=0.0),
+            regularization_config=RegularizationConfig(
+                opacity_weight=float(opacity_reg), scale_weight=float(scale_reg)
+            ),
             appearance_config=appearance_cfg,
             stbn_config=StbnConfig(),
             initial_state=self._initial_points,
@@ -544,6 +551,23 @@ class IncrementalGSTrainer:
         logits = np.clip(records["opacity"].astype(np.float32), -30.0, 30.0)
         opacities = (1.0 / (1.0 + np.exp(-logits))).astype(np.float32)
         return means, opacities
+
+    def export_gaussians(self) -> np.ndarray:
+        """Read back all live Gaussians as layout records
+        (fields ``mean``, ``log_scale``, ``rot_quat`` (wxyz), ``opacity`` (logit), ``sh0``)."""
+        self._ensure_open()
+        self.pipeline.runtime.wait_for_idle()
+        return self.pipeline.primitives.read()
+
+    def export_sh_rest(self, n: int) -> np.ndarray | None:
+        """``(n, rest_floats)`` higher-band SH colour coefficients (coefficient-major RGB)
+        for the first ``n`` Gaussians, or ``None`` when the model has no SH bands above 0."""
+        self._ensure_open()
+        prims = self.pipeline.primitives
+        if getattr(prims, "sh", None) is None or n <= 0:
+            return None
+        self.pipeline.runtime.wait_for_idle()
+        return prims.read_features_rest(int(n))
 
     def close(self) -> None:
         """Release GPU resources; idempotent."""

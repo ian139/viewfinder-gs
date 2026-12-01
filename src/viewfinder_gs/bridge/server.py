@@ -74,6 +74,7 @@ def _policy_display_label(spec: str) -> str:
     labels = {
         "coverage": "Coverage Heuristic",
         "farthest": "Farthest View",
+        "fps": "Pose Coverage (FPS)",
         "uncertainty": "Uncertainty (3DGS)",
         "random": "Random Baseline",
     }
@@ -93,6 +94,64 @@ GAME_TRAVEL_PTS_PER_RADIUS = 10.0
 """Game-mode travel penalty: points lost per scene-radius of camera travel."""
 GAME_HINT_PENALTY = 30
 """Game-mode penalty: points lost per hint (peeking at the AI's suggestion)."""
+
+
+SPLAT_FLOATS = 22
+"""Floats per exported splat: xyz, 3D covariance (c00 c01 c02 c11 c12 c22), base rgb
+(unclamped ``0.5 + C0 * sh0``), alpha, then 3 RGB degree-1 SH coefficients."""
+
+
+def pack_splats(
+    records: np.ndarray,
+    center: np.ndarray,
+    radius: float,
+    *,
+    sh_rest: np.ndarray | None = None,
+    min_alpha: float = 0.02,
+    max_splats: int = 200_000,
+) -> bytes:
+    """Pack Gaussian records into little-endian float32 rows of ``SPLAT_FLOATS`` for the
+    in-browser viewer. Positions/covariances are in the HUD's normalized scene space
+    ``(p - center) / radius``; colour is the view-independent (SH band 0) colour."""
+    if records.shape[0] == 0:
+        return b""
+    r = max(float(radius), 1e-6)
+    alpha = 1.0 / (1.0 + np.exp(-np.clip(records["opacity"].astype(np.float64), -30, 30)))
+    pos = (records["mean"].astype(np.float64) - np.asarray(center, np.float64)[None, :]) / r
+    scale = np.exp(np.clip(records["log_scale"].astype(np.float64), -20.0, 10.0)) / r
+    keep = (alpha >= min_alpha) & np.all(np.isfinite(pos), axis=1) & (np.linalg.norm(pos, axis=1) < 8.0)
+    keep &= np.all(np.isfinite(scale), axis=1)
+    idx = np.nonzero(keep)[0]
+    if idx.size > max_splats:
+        idx = idx[np.argsort(-alpha[idx])[:max_splats]]
+    pos, scale, alpha = pos[idx], np.minimum(scale[idx], 4.0), alpha[idx]
+    q = records["rot_quat"][idx].astype(np.float64)
+    q /= np.maximum(np.linalg.norm(q, axis=1, keepdims=True), 1e-12)
+    w, x, y, z = q[:, 0], q[:, 1], q[:, 2], q[:, 3]
+    rot = np.stack(
+        [
+            1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y),
+            2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x),
+            2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y),
+        ],
+        axis=1,
+    ).reshape(-1, 3, 3)
+    m = rot * scale[:, None, :]
+    cov = m @ m.transpose(0, 2, 1)
+    rgb = records["sh0"][idx].astype(np.float64) * _SH_C0 + 0.5
+    out = np.zeros((idx.size, SPLAT_FLOATS), dtype="<f4")
+    if sh_rest is not None and sh_rest.shape[0] == records.shape[0] and sh_rest.shape[1] >= 9:
+        out[:, 13:22] = np.nan_to_num(sh_rest[idx, :9].astype(np.float64))
+    out[:, 0:3] = pos
+    out[:, 3] = cov[:, 0, 0]
+    out[:, 4] = cov[:, 0, 1]
+    out[:, 5] = cov[:, 0, 2]
+    out[:, 6] = cov[:, 1, 1]
+    out[:, 7] = cov[:, 1, 2]
+    out[:, 8] = cov[:, 2, 2]
+    out[:, 9:12] = rgb
+    out[:, 12] = alpha
+    return out.tobytes()
 
 
 def game_score(psnr: float, travel_norm: float, start_psnr: float = 0.0) -> int:
@@ -325,6 +384,7 @@ class LiveCoachSession:
         self._state_version: int = 0
         self._match: dict[str, Any] | None = None
         self._match_pngs: dict[str, bytes] = {}
+        self._match_splats: dict[str, bytes] = {}
         self._match_id: int = 0
         self._ghost: dict[str, Any] | None = None
         self._plays_dir: Path | None = Path(plays_dir) if plays_dir is not None else None
@@ -397,7 +457,7 @@ class LiveCoachSession:
         norm = _normalize_policy_spec(spec)
         if label:
             self._custom_policy_labels[norm] = label
-        base_set = {"coverage", "farthest", "random", "uncertainty"}
+        base_set = {"coverage", "farthest", "fps", "random", "uncertainty"}
         if norm not in base_set:
             if norm not in self._registered_policies:
                 self._registered_policies.append(norm)
@@ -424,7 +484,7 @@ class LiveCoachSession:
         for spec in self._explicit_policies:
             if spec not in rebuilt:
                 rebuilt.append(spec)
-        base_set = {"coverage", "farthest", "random", "uncertainty"}
+        base_set = {"coverage", "farthest", "fps", "random", "uncertainty"}
         if self.policy_spec not in base_set and self.policy_spec not in rebuilt:
             rebuilt.append(self.policy_spec)
         for entry in discovered:
@@ -487,7 +547,7 @@ class LiveCoachSession:
 
     @property
     def available_policies(self) -> list[str]:
-        base = ["coverage", "farthest", "random"]
+        base = ["fps", "coverage", "farthest", "random"]
         if self._has_uncertainty:
             base.insert(1, "uncertainty")
         ordered: list[str] = []
@@ -651,6 +711,7 @@ class LiveCoachSession:
     ) -> dict[str, Any]:
         """Reset capture state (and 3DGS trainer if active) and seed the initial view."""
         with self._lock:
+            self._ready_hist: list[dict[str, float]] = []
             if budget is not None:
                 self.budget = max(1, int(budget))
             if seed is not None:
@@ -928,7 +989,28 @@ class LiveCoachSession:
         path.write_text(json.dumps(record, indent=2))
         return str(path)
 
-    def _run_opponent(self, opp: str, budget: int, seed: int) -> tuple[dict[str, Any], bytes]:
+    def _snapshot_splats_unlocked(self) -> bytes | None:
+        """Export the trainer's current Gaussians for the 3D comparison viewer (None if unsupported)."""
+        export = getattr(self._trainer, "export_gaussians", None)
+        if export is None:
+            return None
+        try:
+            records = export()
+            rest_fn = getattr(self._trainer, "export_sh_rest", None)
+            rest = rest_fn(int(records.shape[0])) if rest_fn is not None else None
+            return pack_splats(
+                records, self.adapter.scene_center, self.adapter.scene_radius, sh_rest=rest
+            )
+        except (RuntimeError, ValueError, KeyError, AttributeError):
+            return None
+
+    def match_splats(self, side: str) -> bytes | None:
+        with self._lock:
+            return self._match_splats.get(side)
+
+    def _run_opponent(
+        self, opp: str, budget: int, seed: int
+    ) -> tuple[dict[str, Any], bytes, bytes | None]:
         """Play a full AI episode on the shared trainer; returns (summary, held-out render)."""
         self.reset(policy_spec=opp, budget=budget, seed=seed)
         for _ in range(budget + 1):
@@ -941,7 +1023,7 @@ class LiveCoachSession:
             summary["policy_label"] = self._custom_policy_labels.get(
                 self.policy_spec, _policy_display_label(self.policy_spec)
             )
-            return summary, self._render_witness_png_unlocked()
+            return summary, self._render_witness_png_unlocked(), self._snapshot_splats_unlocked()
 
     def start_round(
         self,
@@ -962,10 +1044,12 @@ class LiveCoachSession:
             seed = int(seed) if seed is not None else self.seed
             self._match = None
             self._match_pngs = {}
-        ghost, ghost_png = self._run_opponent(opp, budget, seed)
+            self._match_splats = {}
+        ghost, ghost_png, ghost_splats = self._run_opponent(opp, budget, seed)
         state = self.reset(policy_spec=opp, budget=budget, seed=seed)
         with self._lock:
-            self._ghost = {"seed": seed, "budget": budget, "summary": ghost, "png": ghost_png}
+            self._ghost = {"seed": seed, "budget": budget, "summary": ghost, "png": ghost_png,
+                           "splats": ghost_splats}
         return {"ghost": self._public_ghost(ghost), "state": state}
 
     @staticmethod
@@ -987,6 +1071,7 @@ class LiveCoachSession:
             player["hints"] = max(0, int(hints))
             player["score"] -= GAME_HINT_PENALTY * player["hints"]
             player_png = self._render_witness_png_unlocked()
+            player_splats = self._snapshot_splats_unlocked()
             opp = _normalize_policy_spec(opponent_spec) if opponent_spec else self.policy_spec
             budget, seed = len(self.captured_poses), self.seed
             ghost = self._ghost
@@ -999,11 +1084,17 @@ class LiveCoachSession:
 
         if reuse:
             opponent, opponent_png = ghost["summary"], ghost["png"]
+            opponent_splats = ghost.get("splats")
         else:
-            opponent, opponent_png = self._run_opponent(opp, budget, seed)
+            opponent, opponent_png, opponent_splats = self._run_opponent(opp, budget, seed)
 
         with self._lock:
             self._match_pngs = {"player": player_png, "opponent": opponent_png}
+            self._match_splats = {
+                k: v
+                for k, v in (("player", player_splats), ("opponent", opponent_splats))
+                if v
+            }
             self._match_id += 1
             self._match = {
                 "match_id": self._match_id,
@@ -1013,6 +1104,10 @@ class LiveCoachSession:
                 "travel_pts_per_radius": GAME_TRAVEL_PTS_PER_RADIUS,
                 "scene_radius": float(self.adapter.scene_radius),
                 "hint_penalty": GAME_HINT_PENALTY,
+                "has_splats": len(self._match_splats) == 2,
+                "splat_counts": {
+                    k: len(v) // (4 * SPLAT_FLOATS) for k, v in self._match_splats.items()
+                },
                 "player": player,
                 "opponent": opponent,
                 "winner": (
@@ -1027,6 +1122,103 @@ class LiveCoachSession:
                 self._match["saved_to"] = None
                 self._match["save_error"] = str(exc)
             return {"match": self._match, "state": self._serialize_state_unlocked()}
+
+    # ------------------------------------------------------------ HD splat ---
+    def _scene_ceiling_unlocked(self) -> dict[str, float] | None:
+        """Quality of a reconstruction from EVERY candidate photo (cached on disk)."""
+        if self._scene is None or self._trainer is None or self.backend != "perf-gs":
+            return None
+        if getattr(self, "_ceiling", None) is not None:
+            return self._ceiling
+        from viewfinder_gs.core.recon import HD_RECIPE, reconstruct
+
+        cache = Path("outputs/ceilings") / f"{self._scene.name}_ds{self._downsample}.json"
+        key = json.dumps(HD_RECIPE, sort_keys=True)
+        if cache.exists():
+            data = json.loads(cache.read_text())
+            if data.get("recipe") == key:
+                self._ceiling = data["ceiling"]
+                return self._ceiling
+        res = reconstruct(
+            self._scene, list(self._scene.candidate_indices), device=self._trainer.device,
+            slang_sessions=self._trainer.slang_sessions, **HD_RECIPE,
+        )
+        self._ceiling = {"psnr": res.psnr, "ssim": res.ssim, "worst": res.worst_psnr}
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps({"recipe": key, "ceiling": self._ceiling}))
+        return self._ceiling
+
+    def readiness(self) -> dict[str, Any]:
+        """'Can I stop now?' using only the photos captured so far (leave-some-out check)."""
+        from viewfinder_gs.core.recon import STOP_RULE, cross_check, stop_advice
+
+        with self._lock:
+            if self._scene is None or self._trainer is None or self.backend != "perf-gs":
+                raise ValueError("The stop check needs the perf-gs backend and a real scene.")
+            cand = [int(h["candidate_index"]) for h in self.history]
+            views = [int(self._scene.candidate_indices[i]) for i in dict.fromkeys(cand)]
+            hist = getattr(self, "_ready_hist", [])
+            self._ready_hist = hist
+            if len(views) < 14:
+                return {"done": False, "photos": len(views),
+                        "reasons": ["take at least 14 photos before checking"], "rule": STOP_RULE}
+            if not hist or hist[-1]["n"] != len(views):
+                cv = cross_check(self._scene, views, device=self._trainer.device,
+                                 slang_sessions=self._trainer.slang_sessions)
+                hist.append({"n": len(views), **cv})
+            advice = stop_advice(hist)
+            advice.update({"photos": len(views), "rule": STOP_RULE})
+            return advice
+
+    def build_hd(self) -> dict[str, Any]:
+        """Run the full final reconstruction on each side's photos of the last match.
+
+        Replaces the quick preview renders/splats with the HD ones and labels each
+        model usable or not relative to this scene's all-photos ceiling.
+        """
+        from viewfinder_gs.core.recon import HD_RECIPE, is_usable, reconstruct
+
+        with self._lock:
+            if self._match is None:
+                raise ValueError("Finish a round first.")
+            if self._scene is None or self._trainer is None or self.backend != "perf-gs":
+                raise ValueError("HD splats need the perf-gs backend and a real scene.")
+            ceiling = self._scene_ceiling_unlocked()
+            out: dict[str, Any] = {"ceiling": ceiling, "recipe": HD_RECIPE}
+            for side in ("player", "opponent"):
+                cand = self._match[side].get("captured_indices") or []
+                views = [int(self._scene.candidate_indices[int(i)]) for i in dict.fromkeys(cand)]
+                if not views:
+                    continue
+                res, tr = reconstruct(
+                    self._scene, views, device=self._trainer.device,
+                    slang_sessions=self._trainer.slang_sessions, return_trainer=True, **HD_RECIPE,
+                )
+                try:
+                    png = _array_to_png_bytes(tr.render_view(self._witness_cam_idx))
+                    records = tr.export_gaussians()
+                    rest = tr.export_sh_rest(int(records.shape[0]))
+                    blob = pack_splats(records, self.adapter.scene_center, self.adapter.scene_radius,
+                                       sh_rest=rest)
+                finally:
+                    tr.close()
+                verdict = is_usable(res, ceiling)
+                out[side] = {
+                    "photos": len(views), "psnr": round(res.psnr, 2), "ssim": round(res.ssim, 3),
+                    "worst_psnr": round(res.worst_psnr, 2), "seconds": round(res.seconds, 1),
+                    "usable": verdict["usable"], "quality_pct": verdict["quality_pct"],
+                    "reasons": verdict["reasons"],
+                }
+                self._match_pngs[side] = png
+                self._match_splats[side] = blob
+            self._match_id += 1
+            self._match["match_id"] = self._match_id
+            self._match["hd"] = out
+            self._match["has_splats"] = len(self._match_splats) == 2
+            self._match["splat_counts"] = {
+                k: len(v) // (4 * SPLAT_FLOATS) for k, v in self._match_splats.items()
+            }
+            return {"match": self._match}
 
     def get_match(self) -> dict[str, Any] | None:
         with self._lock:
@@ -1140,10 +1332,16 @@ class LiveCoachSession:
         if self._scene is not None and self._witness_cam_idx is not None:
             pos = self._scene.camera_centers[self._witness_cam_idx]
             fwd = self._scene.look_dirs[self._witness_cam_idx]
+            cam = self._scene.get_camera(self._witness_cam_idx)
+            width, height = cam.image_size
             return {
                 "cam_idx": int(self._witness_cam_idx),
                 "position": [float(v) for v in pos],
                 "forward": [float(v) for v in fwd],
+                "right": [float(v) for v in self._scene.camera_rights[self._witness_cam_idx]],
+                "up": [float(v) for v in self._scene.camera_ups[self._witness_cam_idx]],
+                "ndc_focal": abs(float(cam.proj_matrix[0, 0])),
+                "aspect": float(width) / float(height),
             }
         # Synthetic fixed witness viewpoint
         c = self.adapter.scene_center
@@ -1304,6 +1502,18 @@ class _LiveCoachHandler(BaseHTTPRequestHandler):
                 self._send_png(png)
         elif path == "/api/match":
             self._send_json({"match": self.server.session.get_match()})
+        elif path in {"/api/match/player.splat", "/api/match/opponent.splat"}:
+            side = path.rsplit("/", 1)[1].split(".", 1)[0]
+            blob = self.server.session.match_splats(side)
+            if blob is None:
+                self._send_json({"error": "No 3D model for this match."}, status=HTTPStatus.NOT_FOUND)
+            else:
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(blob)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(blob)
         elif path in {"/api/match/player.png", "/api/match/opponent.png"}:
             side = path.rsplit("/", 1)[1].split(".", 1)[0]
             png = self.server.session.match_png(side)
@@ -1342,6 +1552,10 @@ class _LiveCoachHandler(BaseHTTPRequestHandler):
                         payload.get("opponent"), hints=int(payload.get("hints") or 0)
                     )
                 )
+            elif path == "/api/ready":
+                self._send_json(self.server.session.readiness())
+            elif path == "/api/hd":
+                self._send_json(self.server.session.build_hd())
             elif path == "/api/models/refresh":
                 models_payload = self.server.session.refresh_models()
                 self._send_json(models_payload)

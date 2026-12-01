@@ -30,6 +30,8 @@ import argparse
 import time
 from typing import Any
 
+import numpy as np
+
 from viewfinder_gs.core import IncrementalGSTrainer, MockGSTrainer, SceneBundle
 from viewfinder_gs.env import (
     AttentionPPOTrainer,
@@ -207,7 +209,44 @@ def parse_args() -> argparse.Namespace:
         help="Output .pt checkpoint path.",
     )
     parser.add_argument("--seed", type=int, default=0, help="Base random seed.")
+    parser.add_argument(
+        "--init-ckpt",
+        type=str,
+        default=None,
+        help="Warm-start model weights from an existing .pt checkpoint (same arch/dims).",
+    )
+    parser.add_argument(
+        "--final-recon-iters",
+        type=int,
+        default=0,
+        help="If > 0, add an end-of-episode reward from a final reconstruction of the "
+        "captured photos with this many iterations (perf-gs fine-tuning only).",
+    )
+    parser.add_argument("--final-reward-weight", type=float, default=1.0,
+                        help="Weight on the final-reconstruction score (psnr + 0.5 * worst view).")
+    parser.add_argument("--preview-reward-weight", type=float, default=1.0,
+                        help="Weight on the per-photo preview PSNR gain (shaping).")
+    parser.add_argument(
+        "--budget-choices",
+        type=int,
+        nargs="+",
+        default=None,
+        help="Sample the episode photo budget from these values on every reset "
+        "(e.g. 15 30). Overrides --budget for training episodes.",
+    )
     return parser.parse_args()
+
+
+def _randomize_budget(env: Any, choices: list[int], seed: int) -> None:
+    """Make ``env.reset`` draw a fresh photo budget from ``choices`` each episode."""
+    rng = np.random.default_rng(seed)
+    orig_reset = env.reset
+
+    def reset(*a: Any, **k: Any) -> Any:
+        env.budget = int(rng.choice(choices))
+        return orig_reset(*a, **k)
+
+    env.reset = reset
 
 
 def _create_shared_gpu_context() -> tuple[Any, Any]:
@@ -243,7 +282,21 @@ def _build_env(
         include_visual_probes=use_visual,
         visual_probe_k=args.visual_probe_k,
         visual_probe_size=(args.visual_probe_height, args.visual_probe_width),
+        **_final_reward_kwargs(args, backend),
     )
+
+
+def _final_reward_kwargs(args: argparse.Namespace, backend: str) -> dict[str, Any]:
+    """Env kwargs for the end-of-episode final-reconstruction reward (perf-gs only)."""
+    if backend != "perf-gs" or args.final_recon_iters <= 0:
+        return {}
+    from viewfinder_gs.core.recon import HD_RECIPE
+
+    return {
+        "final_recon": dict(HD_RECIPE, iters=int(args.final_recon_iters)),
+        "final_reward_weight": args.final_reward_weight,
+        "preview_reward_weight": args.preview_reward_weight,
+    }
 
 
 def main() -> None:
@@ -321,6 +374,10 @@ def main() -> None:
                     )
                 )
 
+        if args.budget_choices:
+            for i, env in enumerate([*gpu_envs, *mock_envs]):
+                _randomize_budget(env, list(args.budget_choices), args.seed + 1000 + i)
+
         ref_env = gpu_envs[0] if gpu_envs else mock_envs[0]
         feat_dim = ref_env.candidate_feature_dim
 
@@ -332,7 +389,7 @@ def main() -> None:
                 n_layers=args.n_layers,
                 lr=args.lr,
                 ent_coef=args.ent_coef,
-                n_steps=max(args.budget, args.n_steps),
+                n_steps=max(max(args.budget_choices or [args.budget]), args.n_steps),
                 batch_size=args.batch_size,
                 n_epochs=args.n_epochs,
                 seed=args.seed,
@@ -348,7 +405,7 @@ def main() -> None:
                 n_layers=args.n_layers,
                 lr=args.lr,
                 ent_coef=args.ent_coef,
-                n_steps=max(args.budget, args.n_steps),
+                n_steps=max(max(args.budget_choices or [args.budget]), args.n_steps),
                 batch_size=args.batch_size,
                 n_epochs=args.n_epochs,
                 seed=args.seed,
@@ -357,6 +414,13 @@ def main() -> None:
                 feat_dim=feat_dim,
                 config=a_cfg,
             )
+
+        if args.init_ckpt:
+            import torch
+
+            payload = torch.load(args.init_ckpt, map_location="cpu", weights_only=False)
+            trainer.model.load_state_dict(payload["model_state_dict"])
+            print(f"[MultiScene:{args.arch}] Warm-started weights from {args.init_ckpt}")
 
         # Stage 0: Multi-scene Behavior Cloning warm-start
         if args.bc_episodes > 0:
@@ -474,6 +538,11 @@ def main() -> None:
             "train_scene_paths": [str(p) for p in args.scenes],
             "n_candidates_train": [s.n_candidates for s in scenes],
             "budget": args.budget,
+            "budget_choices": args.budget_choices,
+            "init_ckpt": args.init_ckpt,
+            "final_recon_iters": args.final_recon_iters,
+            "final_reward_weight": args.final_reward_weight,
+            "preview_reward_weight": args.preview_reward_weight,
             "steps_per_view": args.steps_per_view,
             "travel_cost": args.travel_cost,
             "include_recon_features": args.include_recon_features,

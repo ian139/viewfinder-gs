@@ -33,6 +33,8 @@ Opens a local browser UI with a 3D orbit view, live held-out and next-view 3DGS 
 .venv/bin/viewfinder-ui --scene datasets/tandt/truck --backend perf-gs --models-dir outputs/models
 ```
 
+In game mode you can play 15, 30, 45 or 60 photos against AI opponents. After a round, **Build final HD splats** runs a proper reconstruction on each side's photos (see [How many photos make a usable splat?](#how-many-photos-make-a-usable-splat)) and labels each result usable or not. During a round, **Can I stop now?** runs a leave-some-out self-check on your own photos and tells you when more photos have stopped helping.
+
 ### 2. Benchmark Arena (`viewfinder-arena`)
 
 Evaluates heuristic baselines and trained checkpoints on identical seeds and photo budgets, saving replayable JSON tapes, milestone render strips, and a Markdown leaderboard:
@@ -131,16 +133,46 @@ Models were trained on `{truck, playroom, drjohnson}` and tested across 3 paired
 
 Full tables, 95% bootstrap CIs, single-scene ablations, and protocol details are in [docs/empirical_report.md](docs/empirical_report.md).
 
+## How many photos make a usable splat?
+
+The RL environment trains only 80 iterations per photo from a random cloud, so episodes stay fast. That quick preview is not what a capture ends with. `viewfinder_gs.core.recon` runs the final step: a fresh 7,000-iteration 3DGS fit on exactly the captured photos, initialised from the SfM points that at least two *captured* photos observe. It never uses points seen only by photos the player didn't take, or by held-out views. On a 30-photo truck capture, the preview scores 15.8 dB; the final reconstruction of the same photos scores 21.0 dB.
+
+A splat counts as **usable** when, on held-out views, its SSIM is at least 88% of the same scene rebuilt from every photo, its PSNR is within 4 dB of that, and no held-out view is broken. The worst-view floor is 15 dB, or 3 dB below the all-photos worst view if that is lower. With the hill-climbed recipe (`HD_RECIPE`) and the `fps` pose-coverage planner, measured over 2 seeds:
+
+| Scene | All photos (PSNR / SSIM) | Photos needed for a usable splat |
+|---|---|---|
+| `truck` (outdoor object) | 25.1 dB / 0.898 | **30** (not at 25) |
+| `playroom` (room) | 29.7 dB / 0.921 | **60** (not at 45) |
+| `drjohnson` (room) | 28.6 dB / 0.895 | **90** (not at 75) |
+| `train` (outdoor, never trained on) | 21.1 dB / 0.829 | **75** |
+
+Which photos you take matters much less than how many: pose-coverage pickers land within about 0.4 dB of each other, and the main win is never leaving one side unphotographed. Most of the recipe gain came from the SfM-subset initialisation; the setting search moved scores by only ±0.2.
+
+The **stop check** (`cross_check` and `stop_advice` in `core/recon.py`) holds back every 7th captured photo, rebuilds from the rest, and says "stop" once that self-check is good enough and has stopped improving. It was calibrated on 16 capture sequences across the 4 scenes and never said stop before a splat was usable. It is conservative, usually about 20 photos past the true minimum.
+
+## Colab tooling
+
+Experiments run on Google Colab GPUs through the [`colab` CLI](https://pypi.org/project/google-colab-cli/). Colab allows 2 concurrent GPU sessions. Jobs run detached on the VM and are polled through a log file, because `colab exec` output streams drop on long jobs.
+
+```bash
+colab/run_smoke.sh T4                                   # Vulkan + perf-gs smoke test on a Colab GPU
+python colab/batch.py tasks.json results.jsonl --workers 2   # fan experiment configs over workers
+python colab/hillclimb.py init && python colab/hillclimb.py run --max-cu 60   # policy hill-climb
+```
+
+`colab/vm_setup.sh` installs a working NVIDIA Vulkan stack on the VM (it needs the `libnvidia-gl-*` package that matches the driver). `colab/select_eval.py`, `colab/recon_sweep.py` and `colab/recon_hillclimb.py` produced the photo-count, selector and recipe studies above. `colab/cv_calibrate.py` calibrated the stop rule. Training supports `--final-recon-iters N`, which rewards the policy for the final splat instead of the preview, plus `--init-ckpt` warm starts and `--budget-choices 20 30` for mixed photo budgets.
+
 ## Layout
 
 ```text
 viewfinder-gs/
   src/viewfinder_gs/
-    core/      SceneBundle, IncrementalGSTrainer (perf-gs), MockGSTrainer, visibility & render probes
+    core/      SceneBundle, IncrementalGSTrainer (perf-gs), MockGSTrainer, final reconstruction (recon.py), visibility & render probes
     env/       ViewfinderEnv (Gymnasium), baselines, AttentionPointerNet, VisualPointerNet, Model Zoo
     arena/     Fixed-seed runner, replay tapes, statistical reports, viewfinder-arena CLI
     bridge/    LiveAdapter, local web UI & REST API, viewfinder-ui CLI
   examples/    Training & multi-scene evaluation scripts
+  colab/       Colab GPU tooling: VM setup, batch runner, policy and recipe hill-climbs, studies
   scripts/     Bootstrap installer (scripts/setup.sh)
   docs/        Empirical report, zero-PyTorch export notes, and figures
   tests/       CPU-safe unit tests and @pytest.mark.gpu Vulkan tests

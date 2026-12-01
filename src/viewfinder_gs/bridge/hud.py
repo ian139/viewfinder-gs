@@ -750,6 +750,11 @@ function sceneLabel(key, long) {
   return long ? l[0] + " \u00b7 " + l[1] : l[0];
 }
 
+// The goal photo depends on the scene, so its URL does too (otherwise the browser keeps the old one).
+function truthUrl() {
+  return "/api/render/truth.png?s=" + encodeURIComponent((state && (state.scene_key || state.scene_name)) || "");
+}
+
 async function loadPoints() {
   try { points = (await api("/api/pointcloud")).points || []; } catch (_) { points = []; }
 }
@@ -1226,7 +1231,7 @@ function showResults() {
   $("resPlayer").src = "/api/match/player.png" + q;
   $("resOpponent").src = "/api/match/opponent.png" + q;
   $("resTruthFig").hidden = !truthOk;
-  if (truthOk) $("resTruth").src = "/api/render/truth.png";
+  if (truthOk) $("resTruth").src = truthUrl();
 
   const sharp = (x) => Math.round(100 * (x.psnr - x.start_psnr));
   const walk = (x) => Math.round(m.travel_pts_per_radius * x.travel_norm);
@@ -1426,9 +1431,9 @@ function render() {
     swapImage(el.witness, "/api/render/witness.png?v=" + v);
     if (!play) swapImage(el.target, "/api/render/target.png?v=" + v);
   }
-  if (play && !el.truth.getAttribute("src") && truthOk) {
+  if (play && truthOk && el.truth.getAttribute("src") !== truthUrl()) {
     el.truth.onerror = () => { truthOk = false; el.truthFig.hidden = true; };
-    el.truth.src = "/api/render/truth.png";
+    el.truth.src = truthUrl();
   }
 
   updateControls();

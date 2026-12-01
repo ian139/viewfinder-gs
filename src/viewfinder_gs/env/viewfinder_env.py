@@ -65,6 +65,9 @@ class ViewfinderEnv(gym.Env):
         visual_probe_size: tuple[int, int] = (36, 64),
         trainer_kwargs: dict[str, Any] | None = None,
         render_mode: str | None = None,
+        final_recon: dict[str, Any] | None = None,
+        final_reward_weight: float = 1.0,
+        preview_reward_weight: float = 1.0,
     ) -> None:
         super().__init__()
 
@@ -80,6 +83,11 @@ class ViewfinderEnv(gym.Env):
             )
 
         self.scene: SceneBundle = scene
+        # Optional end-of-episode reward from a proper final reconstruction of the
+        # captured photos (core/recon.py): what the user ultimately gets.
+        self.final_recon = dict(final_recon) if final_recon else None
+        self.final_reward_weight = float(final_reward_weight)
+        self.preview_reward_weight = float(preview_reward_weight)
         self.backend: str = backend
         self.budget: int = int(budget)
         self.steps_per_view: int = int(steps_per_view)
@@ -375,7 +383,9 @@ class ViewfinderEnv(gym.Env):
         prev_psnr = self._current_psnr
         new_psnr = float(metrics.eval_psnr)
         delta_psnr = new_psnr - prev_psnr
-        reward = float(delta_psnr - self.travel_cost_weight * step_travel_norm)
+        reward = float(
+            self.preview_reward_weight * delta_psnr - self.travel_cost_weight * step_travel_norm
+        )
 
         self._current_psnr = new_psnr
         self._current_ssim = float(metrics.eval_ssim)
@@ -384,6 +394,11 @@ class ViewfinderEnv(gym.Env):
 
         terminated = bool(self._step_count >= self.budget or np.all(self._captured_mask))
         truncated = False
+
+        final_info: dict[str, Any] = {}
+        if terminated and self.final_recon is not None:
+            final_info = self._final_reconstruction(metrics.active_views)
+            reward += self.final_reward_weight * final_info["final_score"]
 
         obs = self._get_obs()
         info = {
@@ -400,8 +415,29 @@ class ViewfinderEnv(gym.Env):
             "step": self._step_count,
             "total_iters": int(metrics.total_iters),
             "active_views": tuple(int(v) for v in metrics.active_views),
+            **final_info,
         }
         return obs, reward, terminated, truncated, info
+
+    def _final_reconstruction(self, views: Any) -> dict[str, Any]:
+        """Run the final reconstruction on ``views``; score = psnr + 0.5 * worst-view psnr."""
+        from viewfinder_gs.core.recon import reconstruct
+
+        kw = dict(self.final_recon or {})
+        device = getattr(self.trainer, "device", None)
+        sessions = getattr(self.trainer, "slang_sessions", None)
+        if device is None:  # mock backend: no real reconstruction available
+            return {"final_psnr": float(self._current_psnr), "final_ssim": float(self._current_ssim),
+                    "final_worst_psnr": float(self._current_psnr),
+                    "final_score": 1.5 * float(self._current_psnr)}
+        res = reconstruct(self.scene, [int(v) for v in views], device=device,
+                          slang_sessions=sessions, **kw)
+        return {
+            "final_psnr": float(res.psnr),
+            "final_ssim": float(res.ssim),
+            "final_worst_psnr": float(res.worst_psnr),
+            "final_score": float(res.psnr + 0.5 * res.worst_psnr),
+        }
 
     def render(self) -> np.ndarray | None:
         if self.render_mode != "rgb_array":

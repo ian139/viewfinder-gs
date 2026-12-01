@@ -298,6 +298,9 @@ HUD_HTML = """<!DOCTYPE html>
   }
   .how b { color: var(--ink); font-weight: 600; }
   .sec-label { padding: 14px 24px 6px; font-size: 12px; color: var(--ink-3); }
+  .budget-pick { display: flex; align-items: center; gap: 8px; padding: 0 24px; flex-wrap: wrap; }
+  .budget-pick button { min-width: 64px; }
+  .budget-pick .hint { font-size: 12px; color: var(--ink-3); }
   .opps { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; padding: 0 24px; }
   .opp {
     height: auto; text-align: left; padding: 10px 12px; display: grid; gap: 2px;
@@ -312,6 +315,11 @@ HUD_HTML = """<!DOCTYPE html>
   .sheet-actions .quiet-link { font-size: 12px; color: var(--ink-3); }
   button.big { height: 40px; padding: 0 18px; font-size: 14px; font-weight: 600; }
 
+  dialog#splat3d { width: min(1240px, calc(100vw - 32px)); }
+  .splat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding: 10px 24px 6px; }
+  .splat-frame { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--sunken); }
+  .splat-frame canvas { display: block; width: 100%; height: min(56vh, 520px); cursor: grab; touch-action: none; }
+  .splat-grid figcaption { font-weight: 500; color: var(--ink); }
   .res-head h2.win { color: var(--accent); }
   .versus { display: flex; align-items: baseline; gap: 14px; padding: 6px 24px 0; font-family: var(--mono); flex-wrap: wrap; }
   .versus .s { font-size: 30px; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -319,6 +327,16 @@ HUD_HTML = """<!DOCTYPE html>
   .versus .dash { color: var(--ink-3); }
   .res-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; padding: 14px 24px 6px; }
   .res-grid figcaption { font-size: 12px; }
+  .ready-row { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin-top: 10px; }
+  .ready-note { margin: 0; font-size: 12px; color: var(--ink-2); flex: 1 1 220px; }
+  .ready-note.ok { color: var(--accent); font-weight: 600; }
+  .hd-box { margin: 4px 24px 0; display: grid; gap: 6px; font-size: 13px; }
+  .hd-box:empty { display: none; }
+  .hd-row { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+  .hd-row b { min-width: 72px; }
+  .hd-badge { font-weight: 600; }
+  .hd-badge.ok { color: var(--accent); }
+  .hd-row small { color: var(--ink-3); flex-basis: 100%; }
   .res-table { width: calc(100% - 48px); margin: 6px 24px 8px; border-collapse: collapse; font-size: 13px; }
   .res-table th, .res-table td { padding: 7px 8px; border-bottom: 1px solid var(--line); text-align: right; }
   .res-table th:first-child { text-align: left; color: var(--ink-2); font-weight: 400; }
@@ -352,6 +370,8 @@ HUD_HTML = """<!DOCTYPE html>
     .game-shots .previews { gap: 10px; }
     .canvas-tip { font-size: 11px; max-width: calc(100% - 24px); overflow: hidden; text-overflow: ellipsis; }
     .sheet-head h2 { font-size: 21px; }
+    .splat-grid { grid-template-columns: 1fr; padding: 8px 16px; }
+    .splat-frame canvas { height: 56vw; }
     .metrics { gap: 8px 20px; }
   }
 </style>
@@ -363,6 +383,7 @@ HUD_HTML = """<!DOCTYPE html>
     <span class="meta" id="sceneMeta"></span>
   </div>
   <div class="controls coach-only">
+    <select id="sceneSelect" aria-label="Scene" hidden></select>
     <select id="policySelect" aria-label="Policy"></select>
     <span class="counter" id="counter" title="Shots captured">&ndash; / &ndash;</span>
     <button id="captureBtn" class="primary" type="button">Capture</button>
@@ -375,6 +396,7 @@ HUD_HTML = """<!DOCTYPE html>
     <button id="oppBtn" class="chip-btn" type="button" title="Change opponent">vs <b id="oppName">AI</b> <span class="lvl-dots" id="oppDots"></span></button>
     <button id="hintBtn" type="button" title="Show where your opponent took this photo. Costs points.">Peek at AI &minus;30</button>
     <button id="resultsBtn" type="button" hidden>Results</button>
+    <button id="splatBtn" type="button" hidden>3D models</button>
     <button id="newBtn" type="button">New round</button>
     <button id="researchBtn" class="quiet" type="button">Research view</button>
   </div>
@@ -424,6 +446,10 @@ HUD_HTML = """<!DOCTYPE html>
       <p class="shot-line game-only" id="shotLine" hidden></p>
       <p class="shot-why game-only" id="shotWhy" hidden></p>
       <div class="pips game-only" id="pips" aria-hidden="true"></div>
+      <div class="ready-row">
+        <button id="readyBtn" type="button" title="Rebuilds the model with a few of your photos left out and checks how well it predicts them">Can I stop now?</button>
+        <p class="ready-note" id="readyNote" aria-live="polite" hidden></p>
+      </div>
     </div>
     <div class="previews" id="previews">
       <figure class="game-only" id="truthFig">
@@ -453,6 +479,18 @@ HUD_HTML = """<!DOCTYPE html>
     <li><span><b>Score points</b> each time your 3D model gets closer to a hidden real photo (shown under the 3D view). Long walks between photos cost a few points.</span></li>
     <li><span>Your opponent already played this exact scene. <b>Beat its score</b> after the same number of photos.</span></li>
   </ol>
+  <div id="sceneWrap" hidden>
+    <div class="sec-label" id="sceneLabel">Scene</div>
+    <div class="budget-pick" id="scenePick" role="group" aria-labelledby="sceneLabel"></div>
+  </div>
+  <div class="sec-label" id="budgetLabel">Number of photos</div>
+  <div class="budget-pick" role="group" aria-labelledby="budgetLabel">
+    <button type="button" data-budget="15" aria-pressed="false">15</button>
+    <button type="button" data-budget="30" aria-pressed="false">30</button>
+    <button type="button" data-budget="45" aria-pressed="false">45</button>
+    <button type="button" data-budget="60" aria-pressed="false">60</button>
+    <span class="hint">More photos build a sharper model. Rounds take longer. Outdoor objects need about 30 for a usable final splat, rooms 45–60.</span>
+  </div>
   <div class="sec-label">Choose your opponent</div>
   <div class="opps" id="opps" role="radiogroup" aria-label="Opponent"></div>
   <div class="sheet-actions">
@@ -488,11 +526,39 @@ HUD_HTML = """<!DOCTYPE html>
   </table>
   <p class="res-note" id="resNote"></p>
   <p class="res-note" id="resSaved"></p>
+  <div class="hd-box" id="resHd" aria-live="polite"></div>
   <div class="sheet-actions">
+    <button id="resHdBtn" type="button" title="Run the full 3D reconstruction on each side's photos">Build final HD splats</button>
+    <button id="res3d" type="button" hidden>Compare 3D models</button>
     <button id="resClose" type="button">Compare paths</button>
     <button id="resOpp" type="button">Change opponent</button>
     <button id="resSame" type="button">Rematch same scene</button>
     <button id="resNew" class="primary big" type="button">Next round</button>
+  </div>
+</dialog>
+
+<dialog id="splat3d" class="sheet" aria-labelledby="splatTitle">
+  <div class="sheet-head">
+    <div class="label">3D comparison</div>
+    <h2 id="splatTitle">Look around both 3D models</h2>
+  </div>
+  <p class="res-note">Drag either view to turn both together. Scroll to zoom. Double-click to reset.</p>
+  <div class="splat-grid">
+    <figure>
+      <div class="splat-frame"><canvas id="splatYou" aria-label="Your 3D model. Drag to rotate, scroll to zoom."></canvas></div>
+      <figcaption id="splatYouCap">Your 3D model</figcaption>
+    </figure>
+    <figure>
+      <div class="splat-frame"><canvas id="splatAi" aria-label="The AI's 3D model. Drag to rotate, scroll to zoom."></canvas></div>
+      <figcaption id="splatAiCap">AI&rsquo;s 3D model</figcaption>
+    </figure>
+  </div>
+  <p class="res-note" id="splatMode" aria-live="polite"></p>
+  <p class="res-note" id="splatNote"></p>
+  <div class="sheet-actions">
+    <button id="splatGoal" type="button" title="See exactly what the goal camera sees">View from goal camera</button>
+    <button id="splatReset" type="button">Reset view</button>
+    <button id="splatBack" class="primary big" type="button">Back to results</button>
   </div>
 </dialog>
 
@@ -504,6 +570,7 @@ const el = {
   stage: $("stage"),
   meta: $("sceneMeta"),
   policy: $("policySelect"),
+  scene: $("sceneSelect"),
   counter: $("counter"),
   capture: $("captureBtn"),
   auto: $("autoBtn"),
@@ -527,6 +594,8 @@ const el = {
   hint: $("hintBtn"),
   newBtn: $("newBtn"),
   resultsBtn: $("resultsBtn"),
+  splatBtn: $("splatBtn"),
+  splat3d: $("splat3d"),
   youPts: $("youPts"),
   aiPts: $("aiPts"),
   youBar: $("youBar"),
@@ -648,6 +717,7 @@ function updateControls() {
   el.capture.disabled = locked || done;
   el.reset.disabled = locked;
   el.policy.disabled = locked;
+  el.scene.disabled = locked;
   el.auto.disabled = !autoOn && (busy || done);
   el.play.disabled = locked;
   el.hint.disabled = busy || done || !ghost || !!match || hintShown();
@@ -666,6 +736,87 @@ el.reset.addEventListener("click", () => run("/api/reset", { policy: el.policy.v
 
 el.policy.addEventListener("change", () => run("/api/policy", { policy: el.policy.value, reset: true }));
 
+// ---------------------------------------------------------------- scenes
+
+const SCENE_LABELS = {
+  truck: ["Truck", "outdoor object"],
+  train: ["Train", "outdoor object"],
+  playroom: ["Playroom", "indoor room"],
+  drjohnson: ["Dr Johnson", "indoor room"],
+};
+function sceneLabel(key, long) {
+  const l = SCENE_LABELS[key];
+  if (!l) return key;
+  return long ? l[0] + " \u00b7 " + l[1] : l[0];
+}
+
+// The goal photo depends on the scene, so its URL does too (otherwise the browser keeps the old one).
+function truthUrl() {
+  return "/api/render/truth.png?s=" + encodeURIComponent((state && (state.scene_key || state.scene_name)) || "");
+}
+
+async function loadPoints() {
+  try { points = (await api("/api/pointcloud")).points || []; } catch (_) { points = []; }
+}
+
+function syncScenes() {
+  const list = (state && state.scenes) || [];
+  el.scene.hidden = list.length < 2;
+  $("sceneWrap").hidden = list.length < 2;
+  if (Array.from(el.scene.options).map((o) => o.value).join() !== list.join()) {
+    el.scene.replaceChildren(...list.map((k) => {
+      const o = document.createElement("option");
+      o.value = k;
+      o.textContent = sceneLabel(k, true);
+      return o;
+    }));
+  }
+  if (state && state.scene_key) el.scene.value = state.scene_key;
+}
+
+function renderScenePick() {
+  const list = (state && state.scenes) || [];
+  $("scenePick").replaceChildren(...list.map((k) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.dataset.scene = k;
+    b.textContent = sceneLabel(k, false);
+    b.title = sceneLabel(k, true);
+    b.setAttribute("aria-pressed", String(state && k === state.scene_key));
+    b.addEventListener("click", () => chooseScene(k));
+    return b;
+  }));
+}
+
+async function chooseScene(key) {
+  if (busy || !state || key === state.scene_key) return;
+  const pick = $("scenePick");
+  const btns = pick.querySelectorAll("button");
+  btns.forEach((b) => { b.disabled = true; });
+  const target = pick.querySelector('[data-scene="' + key + '"]');
+  if (target) target.textContent = "Loading\u2026";
+  setBusy(true, "Loading " + sceneLabel(key, false) + "\u2026", "Preparing the photos and the 3D trainer");
+  setNote("");
+  try {
+    state = await api("/api/scene", { scene: key, budget: play ? gameBudget : undefined });
+    ghost = null;
+    match = null;
+    await loadPoints();
+  } catch (err) {
+    setNote(err.message);
+  } finally {
+    setBusy(false);
+  }
+  render();
+  if (el.intro.open) {
+    renderScenePick();
+    const best = readBest();
+    el.introBest.textContent = best === null ? "" : "Your best on this scene: " + best + " pts";
+  }
+}
+
+el.scene.addEventListener("change", () => chooseScene(el.scene.value));
+
 // ---------------------------------------------------------------- game mode
 
 const LEVELS = ["", "Easy", "Medium", "Hard", "Expert"];
@@ -673,6 +824,7 @@ const OPPONENTS = [
   { test: (s) => s === "random", name: "Rookie", level: 1, blurb: "Takes photos from random spots." },
   { test: (s) => s === "farthest", name: "Wanderer", level: 2, blurb: "Always heads to the spot farthest from its other photos." },
   { test: (s) => s === "coverage", name: "Surveyor", level: 3, blurb: "Spreads its photos evenly around the scene." },
+  { test: (s) => s === "fps", name: "Planner", level: 4, blurb: "Plans photos so no angle is left far from a shot: the fastest route to a usable final splat." },
   { test: (s) => s === "uncertainty", name: "Inspector", level: 4, blurb: "Studies its own 3D model and shoots where it looks blurriest." },
   { test: (s) => /travel/i.test(s), name: "Hiker", level: 2, blurb: "Neural network trained by trial and error to score well while walking less." },
   { test: (s) => /quality/i.test(s), name: "Prodigy", level: 4, blurb: "Neural network trained by trial and error to make the sharpest model." },
@@ -784,6 +936,10 @@ function openIntro() {
     chosenOpp = def ? def.spec : null;
   }
   el.introBudget.textContent = gameBudget + " photos";
+  renderScenePick();
+  document.querySelectorAll(".budget-pick [data-budget]").forEach((b) => {
+    b.setAttribute("aria-pressed", String(Number(b.dataset.budget) === gameBudget));
+  });
   el.opps.replaceChildren(...profiles.map((p) => {
     const b = document.createElement("button");
     b.type = "button";
@@ -819,10 +975,12 @@ async function startRound(sameSeed) {
   if (busy) return;
   if (el.intro.open) el.intro.close();
   if (el.results.open) el.results.close();
+  if (el.splat3d.open) el.splat3d.close();
   const opp = chosenOpp || el.policy.value;
   const prof = profileFor(opp);
   const seed = sameSeed && state ? state.seed : Math.floor(Math.random() * 1e6);
   pendingOpp = prof.name;
+  $("readyNote").hidden = true;
   render();
   setBusy(true, prof.name + " is taking its " + gameBudget + " photos…", "Then it’s your turn on the exact same scene");
   setNote("");
@@ -981,9 +1139,67 @@ function renderGame() {
   el.hint.textContent = "Peek at " + prof.name + " −" + rules().hint;
   el.hint.hidden = !!match || prof.level <= 1;
   el.resultsBtn.hidden = !match;
+  el.splatBtn.hidden = !(match && match.has_splats);
   el.newBtn.className = match ? "primary" : "";
   el.newBtn.textContent = match ? "Next round" : "New round";
   if (match) setTip("Solid line: your path · dashed orange: " + prof.name + "’s path");
+}
+
+function renderHd(m, prof) {
+  const box = $("resHd");
+  const btn = $("resHdBtn");
+  btn.hidden = !!m.hd;
+  const hd = m.hd;
+  $("resPlayer").closest("figure").querySelector("figcaption").textContent = hd ? "Your final HD splat" : "Your 3D model";
+  $("resOppCap").textContent = prof.name + (hd ? "’s final HD splat" : "’s 3D model");
+  if (!hd) { if (!btn.disabled) box.replaceChildren(); return; }
+  const rows = [["You", hd.player], [prof.name, hd.opponent]].filter(([, x]) => x).map(([who, x]) => {
+    const row = document.createElement("div");
+    row.className = "hd-row";
+    const b = document.createElement("b"); b.textContent = who;
+    const badge = document.createElement("span");
+    badge.className = "hd-badge" + (x.usable ? " ok" : "");
+    badge.textContent = x.usable ? "Usable splat" : "Not usable yet";
+    const stats = document.createElement("span");
+    stats.textContent = x.photos + " photos · " + x.quality_pct + "% of best possible · " +
+      x.psnr.toFixed(1) + " dB · SSIM " + x.ssim.toFixed(3) + " · worst angle " + x.worst_psnr.toFixed(1) + " dB";
+    row.append(b, badge, stats);
+    if (!x.usable && x.reasons && x.reasons.length) {
+      const why = document.createElement("small");
+      why.textContent = "Why: " + x.reasons.join("; ") + ".";
+      row.appendChild(why);
+    }
+    return row;
+  });
+  const foot = document.createElement("small");
+  foot.className = "res-note";
+  foot.style.padding = "0";
+  if (hd.ceiling) {
+    foot.textContent = "“Best possible” is this scene rebuilt from all " + "its photos (" + hd.ceiling.psnr.toFixed(1) +
+      " dB, SSIM " + hd.ceiling.ssim.toFixed(3) + "). Scores are measured on held-out photos neither side took.";
+  }
+  box.replaceChildren(...rows, foot);
+}
+
+async function buildHd() {
+  if (!match || busy) return;
+  const btn = $("resHdBtn");
+  btn.disabled = true;
+  const box = $("resHd");
+  const p = document.createElement("div");
+  p.className = "hd-row";
+  p.textContent = "Building final 3D models from each side’s photos… this takes about half a minute.";
+  box.replaceChildren(p);
+  try {
+    const res = await api("/api/hd", {});
+    match = res.match;
+    splat.loadedFor = null;
+    showResults();
+  } catch (err) {
+    p.textContent = "Could not build HD splats: " + err.message;
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 function showResults() {
@@ -1015,7 +1231,7 @@ function showResults() {
   $("resPlayer").src = "/api/match/player.png" + q;
   $("resOpponent").src = "/api/match/opponent.png" + q;
   $("resTruthFig").hidden = !truthOk;
-  if (truthOk) $("resTruth").src = "/api/render/truth.png";
+  if (truthOk) $("resTruth").src = truthUrl();
 
   const sharp = (x) => Math.round(100 * (x.psnr - x.start_psnr));
   const walk = (x) => Math.round(m.travel_pts_per_radius * x.travel_norm);
@@ -1054,6 +1270,9 @@ function showResults() {
   $("resSaved").textContent = m.saved_to
     ? "Your round was saved to help train future AI players."
     : "";
+  $("res3d").hidden = !m.has_splats;
+  renderHd(m, prof);
+  if (el.splat3d.open) el.splat3d.close();
   if (!el.results.open) el.results.showModal();
   $("resNew").focus();
 }
@@ -1064,6 +1283,18 @@ el.opp.addEventListener("click", openIntro);
 el.newBtn.addEventListener("click", () => (match ? startRound(false) : openIntro()));
 el.resultsBtn.addEventListener("click", () => { if (match) showResults(); });
 el.introStart.addEventListener("click", () => startRound(false));
+document.querySelectorAll(".budget-pick [data-budget]").forEach((b) => {
+  b.addEventListener("click", () => {
+    gameBudget = Number(b.dataset.budget);
+    try { localStorage.setItem("viewfinder.budget", String(gameBudget)); } catch (_) { /* ignore */ }
+    el.introBudget.textContent = gameBudget + " photos";
+    document.querySelectorAll(".budget-pick [data-budget]").forEach((x) => {
+      x.setAttribute("aria-pressed", String(x === b));
+    });
+    const best = readBest();
+    el.introBest.textContent = best === null ? "" : "Your best on this scene: " + best + " pts";
+  });
+});
 el.hint.addEventListener("click", () => {
   if (!state || state.done || hintShown() || !ghost) return;
   hintedShots.add(state.captured_count);
@@ -1169,6 +1400,7 @@ function devicePose() {
 function render() {
   if (!state) return;
   syncPolicies();
+  syncScenes();
   placePreviews();
   if (play) renderGame();
 
@@ -1199,9 +1431,9 @@ function render() {
     swapImage(el.witness, "/api/render/witness.png?v=" + v);
     if (!play) swapImage(el.target, "/api/render/target.png?v=" + v);
   }
-  if (play && !el.truth.getAttribute("src") && truthOk) {
+  if (play && truthOk && el.truth.getAttribute("src") !== truthUrl()) {
     el.truth.onerror = () => { truthOk = false; el.truthFig.hidden = true; };
-    el.truth.src = "/api/render/truth.png";
+    el.truth.src = truthUrl();
   }
 
   updateControls();
@@ -1292,11 +1524,18 @@ function cross(a, b) {
   return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 }
 
+// Real scenes store "up" as -Y; without this the whole scene is drawn upside down.
+function worldUpSign() {
+  const wc = state && state.witness_camera;
+  return wc && wc.up && wc.up[1] < 0 ? -1 : 1;
+}
+
 function makeCamera(w, h) {
   const cp = Math.cos(view.pitch);
-  const eye = [view.dist * cp * Math.sin(view.yaw), view.dist * Math.sin(view.pitch), view.dist * cp * Math.cos(view.yaw)];
+  const us = worldUpSign();
+  const eye = [view.dist * cp * Math.sin(view.yaw), us * view.dist * Math.sin(view.pitch), view.dist * cp * Math.cos(view.yaw)];
   const fwd = normalize([-eye[0], -eye[1], -eye[2]]);
-  const right = normalize(cross(fwd, [0, 1, 0]));
+  const right = normalize(cross(fwd, [0, us, 0]));
   const up = cross(right, fwd);
   const focal = Math.min(w, h) * 0.95;
   const cx = w / 2;
@@ -1691,6 +1930,339 @@ el.orbit.addEventListener("dblclick", () => {
   requestDraw();
 });
 
+// ---------------------------------------------------------------- 3D model comparison (WebGL2 Gaussian splats)
+
+const SPLAT_VS = `#version 300 es
+precision highp float;
+precision highp sampler2D;
+uniform sampler2D u_data;
+uniform vec3 u_eye, u_right, u_up, u_fwd;
+uniform vec2 u_viewport;
+uniform float u_focal;
+in vec2 a_corner;
+in float a_index;
+out vec4 v_color;
+out vec2 v_pos;
+void main() {
+  int i = int(a_index + 0.5);
+  int tx = (i % 680) * 6;
+  int ty = i / 680;
+  vec4 d0 = texelFetch(u_data, ivec2(tx, ty), 0);
+  vec4 d1 = texelFetch(u_data, ivec2(tx + 1, ty), 0);
+  vec4 d2 = texelFetch(u_data, ivec2(tx + 2, ty), 0);
+  vec4 d3 = texelFetch(u_data, ivec2(tx + 3, ty), 0);
+  vec4 d4 = texelFetch(u_data, ivec2(tx + 4, ty), 0);
+  vec4 d5 = texelFetch(u_data, ivec2(tx + 5, ty), 0);
+  vec3 rel = d0.xyz - u_eye;
+  float z = dot(rel, u_fwd);
+  gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+  v_color = vec4(0.0);
+  v_pos = vec2(0.0);
+  if (z < 0.12) return;
+  float x = dot(rel, u_right);
+  float y = dot(rel, u_up);
+  float c00 = d0.w, c01 = d1.x, c02 = d1.y, c11 = d1.z, c12 = d1.w, c22 = d2.x;
+  vec3 t0 = (u_focal / z) * u_right - (u_focal * x / (z * z)) * u_fwd;
+  vec3 t1 = (u_focal / z) * u_up - (u_focal * y / (z * z)) * u_fwd;
+  vec3 s0 = vec3(c00 * t0.x + c01 * t0.y + c02 * t0.z, c01 * t0.x + c11 * t0.y + c12 * t0.z, c02 * t0.x + c12 * t0.y + c22 * t0.z);
+  vec3 s1 = vec3(c00 * t1.x + c01 * t1.y + c02 * t1.z, c01 * t1.x + c11 * t1.y + c12 * t1.z, c02 * t1.x + c12 * t1.y + c22 * t1.z);
+  float a = dot(t0, s0) + 0.3;
+  float b = dot(t1, s0);
+  float d = dot(t1, s1) + 0.3;
+  float mid = 0.5 * (a + d);
+  float rad = sqrt(max(0.25 * (a - d) * (a - d) + b * b, 1e-8));
+  float l1 = mid + rad;
+  float l2 = max(mid - rad, 0.05);
+  vec2 v1 = abs(b) < 1e-6 ? (a >= d ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) : normalize(vec2(b, l1 - a));
+  vec2 major = min(sqrt(2.0 * l1), 1024.0) * v1;
+  vec2 minor = min(sqrt(2.0 * l2), 1024.0) * vec2(v1.y, -v1.x);
+  vec2 px = vec2(x, y) / z * u_focal + a_corner.x * major + a_corner.y * minor;
+  gl_Position = vec4(px / (0.5 * u_viewport), 0.0, 1.0);
+  v_pos = a_corner;
+  // Degree-1 spherical harmonics: colour shifts with viewing direction, as in the trainer.
+  vec3 dir = normalize(rel);
+  vec3 rgb = d2.yzw + 0.4886025119029199 * (-dir.y * d3.yzw + dir.z * d4.xyz - dir.x * vec3(d4.w, d5.xy));
+  v_color = vec4(clamp(rgb, 0.0, 1.0), d3.x);
+}`;
+
+const SPLAT_FS = `#version 300 es
+precision highp float;
+in vec4 v_color;
+in vec2 v_pos;
+out vec4 o_color;
+void main() {
+  float A = -dot(v_pos, v_pos);
+  if (A < -4.0) discard;
+  float B = exp(A) * v_color.a;
+  o_color = vec4(B * v_color.rgb, B);
+}`;
+
+function makeSplatViewer(canvas) {
+  const gl = canvas.getContext("webgl2", { antialias: false, alpha: false });
+  if (!gl) return null;
+  const compile = (type, src) => {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+    return sh;
+  };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, SPLAT_VS));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, SPLAT_FS));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  gl.useProgram(prog);
+  const U = {};
+  ["u_data", "u_eye", "u_right", "u_up", "u_fwd", "u_viewport", "u_focal"].forEach((n) => { U[n] = gl.getUniformLocation(prog, n); });
+
+  const corner = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, corner);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-2, -2, 2, -2, -2, 2, 2, 2]), gl.STATIC_DRAW);
+  const aCorner = gl.getAttribLocation(prog, "a_corner");
+  gl.enableVertexAttribArray(aCorner);
+  gl.vertexAttribPointer(aCorner, 2, gl.FLOAT, false, 0, 0);
+
+  const idxBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, idxBuf);
+  const aIndex = gl.getAttribLocation(prog, "a_index");
+  gl.enableVertexAttribArray(aIndex);
+  gl.vertexAttribPointer(aIndex, 1, gl.FLOAT, false, 0, 0);
+  gl.vertexAttribDivisor(aIndex, 1);
+
+  const tex = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.uniform1i(U.u_data, 0);
+  gl.disable(gl.DEPTH_TEST);
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+
+  const v = { gl, n: 0, pos: null, order: null, depth: null, counts: new Uint32Array(65536) };
+
+  v.setData = (rows) => {
+    const n = Math.floor(rows.length / 22);
+    v.n = n;
+    v.zs = null;
+    const h = Math.max(1, Math.ceil(n / 680));
+    const data = new Float32Array(4096 * h * 4);
+    v.pos = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const col = i % 680, row = (i - col) / 680;
+      data.set(rows.subarray(i * 22, i * 22 + 22), (row * 4096 + col * 6) * 4);
+      v.pos[i * 3] = rows[i * 22];
+      v.pos[i * 3 + 1] = rows[i * 22 + 1];
+      v.pos[i * 3 + 2] = rows[i * 22 + 2];
+    }
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 4096, h, 0, gl.RGBA, gl.FLOAT, data);
+    v.order = new Float32Array(n);
+    v.depth = new Uint16Array(n);
+  };
+
+  v.draw = (cam, bg) => {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const CW = Math.max(2, Math.round(canvas.clientWidth * dpr));
+    const CH = Math.max(2, Math.round(canvas.clientHeight * dpr));
+    if (canvas.width !== CW || canvas.height !== CH) { canvas.width = CW; canvas.height = CH; }
+    gl.disable(gl.SCISSOR_TEST);
+    gl.viewport(0, 0, CW, CH);
+    gl.clearColor(0.16, 0.16, 0.16, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    // An exact camera (the goal camera) is letterboxed to its own aspect ratio.
+    let W = CW, H = CH, X0 = 0, Y0 = 0;
+    if (cam.aspect) {
+      if (CW / CH > cam.aspect) { W = Math.round(CH * cam.aspect); X0 = Math.floor((CW - W) / 2); }
+      else { H = Math.round(CW / cam.aspect); Y0 = Math.floor((CH - H) / 2); }
+    }
+    gl.viewport(X0, Y0, W, H);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(X0, Y0, W, H);
+    gl.clearColor(bg[0], bg[1], bg[2], 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    const n = v.n;
+    if (!n) return;
+    // Back-to-front counting sort on view depth.
+    const { pos, order, depth, counts } = v;
+    const f = cam.fwd, e = cam.eye;
+    let lo = Infinity, hi = -Infinity;
+    const zs = v.zs || (v.zs = new Float32Array(n));
+    for (let i = 0; i < n; i++) {
+      const z = (pos[i * 3] - e[0]) * f[0] + (pos[i * 3 + 1] - e[1]) * f[1] + (pos[i * 3 + 2] - e[2]) * f[2];
+      zs[i] = z;
+      if (z < lo) lo = z;
+      if (z > hi) hi = z;
+    }
+    const k = 65535 / Math.max(hi - lo, 1e-6);
+    counts.fill(0);
+    for (let i = 0; i < n; i++) { const d = 65535 - Math.floor((zs[i] - lo) * k); depth[i] = d; counts[d]++; }
+    let acc = 0;
+    for (let i = 0; i < 65536; i++) { const c = counts[i]; counts[i] = acc; acc += c; }
+    for (let i = 0; i < n; i++) order[counts[depth[i]]++] = i;
+    gl.bindBuffer(gl.ARRAY_BUFFER, idxBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, order, gl.DYNAMIC_DRAW);
+    gl.uniform3fv(U.u_eye, cam.eye);
+    gl.uniform3fv(U.u_right, cam.right);
+    gl.uniform3fv(U.u_up, cam.up);
+    gl.uniform3fv(U.u_fwd, cam.fwd);
+    gl.uniform2f(U.u_viewport, W, H);
+    gl.uniform1f(U.u_focal, cam.ndcFocal ? cam.ndcFocal * W * 0.5 : Math.min(W, H) * 0.95);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
+  };
+  return v;
+}
+
+const splat = { view: { ...GAME_VIEW }, exact: null, you: null, ai: null, loadedFor: -1, queued: false, failed: false };
+
+function splatCamera() {
+  if (splat.exact) return splat.exact;
+  const sv = splat.view;
+  const cp = Math.cos(sv.pitch);
+  const us = worldUpSign();
+  const eye = [sv.dist * cp * Math.sin(sv.yaw), us * sv.dist * Math.sin(sv.pitch), sv.dist * cp * Math.cos(sv.yaw)];
+  const fwd = normalize([-eye[0], -eye[1], -eye[2]]);
+  const right = normalize(cross(fwd, [0, us, 0]));
+  const up = cross(right, fwd);
+  return { eye, fwd, right, up };
+}
+
+function drawSplats() {
+  if (splat.queued) return;
+  splat.queued = true;
+  requestAnimationFrame(() => {
+    splat.queued = false;
+    if (!el.splat3d.open || !splat.you || !splat.ai) return;
+    // Black, like the background the models were trained against.
+    const cam = splatCamera();
+    splat.you.draw(cam, [0, 0, 0]);
+    splat.ai.draw(cam, [0, 0, 0]);
+  });
+}
+
+async function openSplats() {
+  if (!match || !match.has_splats) return;
+  const prof = profileFor(match.opponent.policy_spec);
+  if (el.results.open) el.results.close();
+  if (!el.splat3d.open) el.splat3d.showModal();
+  const cnt = match.splat_counts || {};
+  const fmt = (n) => Number(n || 0).toLocaleString();
+  $("splatYouCap").textContent = "Your 3D model · " + match.player.score + " pts · " + fmt(cnt.player) + " splats";
+  $("splatAiCap").textContent = prof.name + "’s 3D model · " + match.opponent.score + " pts · " + fmt(cnt.opponent) + " splats";
+  const note = $("splatNote");
+  try {
+    if (!splat.you) {
+      splat.you = makeSplatViewer($("splatYou"));
+      splat.ai = makeSplatViewer($("splatAi"));
+      if (!splat.you || !splat.ai) throw new Error("This browser does not support WebGL2.");
+    }
+    if (splat.loadedFor !== match.match_id) {
+      note.textContent = "Loading both 3D models…";
+      const q = "?m=" + match.match_id;
+      const [a, b] = await Promise.all(["player", "opponent"].map(async (side) => {
+        const res = await fetch("/api/match/" + side + ".splat" + q);
+        if (!res.ok) throw new Error("Could not load the " + side + " model.");
+        return new Float32Array(await res.arrayBuffer());
+      }));
+      splat.you.setData(a);
+      splat.ai.setData(b);
+      splat.loadedFor = match.match_id;
+      leaveExact();
+      Object.assign(splat.view, GAME_VIEW);
+    }
+    note.textContent = (match.hd
+      ? "These are the final HD splats, fully rebuilt from each side’s " + match.budget + " photos."
+      : "These are the quick 3D models each side built while shooting its " + match.budget +
+        " photos. Use “Build final HD splats” on the results for the full reconstruction.") +
+      " Areas nobody photographed stay foggy or empty.";
+    drawSplats();
+  } catch (err) {
+    note.textContent = err.message;
+  }
+}
+
+function goalSideView() {
+  const wc = state && state.witness_camera;
+  if (!wc || !wc.position) return;
+  const p = toScene(wc.position);
+  const len = Math.hypot(p[0], p[1], p[2]) || 1;
+  splat.view.yaw = Math.atan2(p[0], p[2]);
+  splat.view.pitch = clamp(Math.asin(clamp((worldUpSign() * p[1]) / len, -1, 1)), -1.35, 1.35);
+  splat.view.dist = clamp(len, 0.4, 6.5);
+  // With full camera data, show exactly what the goal camera sees (the scored view).
+  splat.exact = wc.up && wc.right && wc.ndc_focal
+    ? { eye: p, fwd: normalize(wc.forward), right: normalize(wc.right), up: normalize(wc.up), ndcFocal: wc.ndc_focal, aspect: wc.aspect }
+    : null;
+  $("splatMode").textContent = splat.exact
+    ? "Showing exactly what the goal camera sees \u2014 the view that was scored. Drag to fly away."
+    : "";
+  drawSplats();
+}
+
+function leaveExact() {
+  if (!splat.exact) return;
+  splat.exact = null;
+  $("splatMode").textContent = "";
+}
+
+["splatYou", "splatAi"].forEach((id) => {
+  const c = $(id);
+  let last = null;
+  c.addEventListener("pointerdown", (ev) => { c.setPointerCapture(ev.pointerId); last = { x: ev.clientX, y: ev.clientY }; });
+  c.addEventListener("pointermove", (ev) => {
+    if (!last) return;
+    leaveExact();
+    splat.view.yaw -= (ev.clientX - last.x) * 0.008;
+    splat.view.pitch = clamp(splat.view.pitch + (ev.clientY - last.y) * 0.008, -1.35, 1.35);
+    last = { x: ev.clientX, y: ev.clientY };
+    drawSplats();
+  });
+  const end = () => { last = null; };
+  c.addEventListener("pointerup", end);
+  c.addEventListener("pointercancel", end);
+  c.addEventListener("wheel", (ev) => {
+    ev.preventDefault();
+    leaveExact();
+    splat.view.dist = clamp(splat.view.dist * (1 + ev.deltaY * 0.001), 0.4, 6.5);
+    drawSplats();
+  }, { passive: false });
+  c.addEventListener("dblclick", () => { leaveExact(); Object.assign(splat.view, GAME_VIEW); drawSplats(); });
+});
+$("splatReset").addEventListener("click", () => { leaveExact(); Object.assign(splat.view, GAME_VIEW); drawSplats(); });
+$("splatGoal").addEventListener("click", goalSideView);
+$("splatBack").addEventListener("click", () => { el.splat3d.close(); if (match) showResults(); });
+$("res3d").addEventListener("click", openSplats);
+$("resHdBtn").addEventListener("click", buildHd);
+$("readyBtn").addEventListener("click", async () => {
+  const btn = $("readyBtn");
+  const note = $("readyNote");
+  if (busy || btn.disabled) return;
+  btn.disabled = true;
+  note.hidden = false;
+  note.className = "ready-note";
+  note.textContent = "Checking with some of your photos left out… about 10 seconds.";
+  try {
+    const r = await api("/api/ready", {});
+    const c = r.check;
+    const detail = c ? " (self-check SSIM " + c.cv_ssim.toFixed(2) + ", weakest angle " + c.cv_worst.toFixed(1) + " dB)" : "";
+    if (r.done) {
+      note.className = "ready-note ok";
+      note.textContent = "You can stop: " + r.photos + " photos should give a usable final splat" + detail + ".";
+    } else {
+      note.textContent = "Keep shooting: " + (r.reasons || []).join("; ") + detail + ".";
+    }
+  } catch (err) {
+    note.textContent = "Check failed: " + err.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+el.splatBtn.addEventListener("click", openSplats);
+window.addEventListener("resize", () => { if (el.splat3d.open) drawSplats(); });
+
 // ---------------------------------------------------------------- boot
 
 if (window.ResizeObserver) {
@@ -1706,14 +2278,15 @@ if (window.matchMedia) {
 }
 
 (async () => {
-  const loadPoints = api("/api/pointcloud")
-    .then((d) => { points = d.points || []; })
-    .catch(() => { points = []; });
   try {
-    const [s] = await Promise.all([api("/api/state"), loadPoints]);
+    const [s] = await Promise.all([api("/api/state"), loadPoints()]);
     if (ghost) return;  // a round already started while we were loading
     state = s;
     gameBudget = Math.max(2, state.budget || 10);
+    try {
+      const saved = Number(localStorage.getItem("viewfinder.budget"));
+      if ([15, 30, 45, 60].includes(saved)) gameBudget = saved;
+    } catch (_) { /* storage unavailable */ }
     if (play) {
       document.body.classList.add("play");
       Object.assign(view, GAME_VIEW);

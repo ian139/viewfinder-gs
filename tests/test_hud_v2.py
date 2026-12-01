@@ -512,3 +512,37 @@ def test_game_round_ghost_first_and_saved_demonstration(tmp_path: Path) -> None:
         server.shutdown()
         server.server_close()
         server.session.close()
+
+
+def test_pack_splats_layout_and_covariance() -> None:
+    from viewfinder_gs.bridge.server import SPLAT_FLOATS, pack_splats
+
+    dtype = np.dtype([("mean", "<f4", 3), ("log_scale", "<f4", 3), ("rot_quat", "<f4", 4),
+                      ("opacity", "<f4"), ("sh0", "<f4", 3)])
+    rec = np.zeros(3, dtype=dtype)
+    rec["mean"] = [[1.0, 2.0, 3.0], [0.0, 0.0, 0.0], [5.0, 2.0, 3.0]]
+    rec["log_scale"] = np.log([[2.0, 4.0, 6.0]] * 3)
+    # identity; 90 degrees about z (x-axis -> y-axis); identity
+    h = np.sqrt(0.5)
+    rec["rot_quat"] = [[1, 0, 0, 0], [h, 0, 0, h], [2, 0, 0, 0]]
+    rec["opacity"] = [0.0, 3.0, -10.0]  # third one is nearly transparent -> dropped
+    rec["sh0"] = [[0.0, 0.0, 0.0], [10.0, -10.0, 0.0], [0.0, 0.0, 0.0]]
+
+    rest = np.arange(3 * 12, dtype=np.float32).reshape(3, 12)  # degree-2 width; only band 1 is kept
+    blob = pack_splats(rec, np.array([1.0, 2.0, 3.0]), 2.0, sh_rest=rest)
+    rows = np.frombuffer(blob, dtype="<f4").reshape(-1, SPLAT_FLOATS)
+    assert rows.shape == (2, SPLAT_FLOATS)
+    # positions normalized by (p - center) / radius
+    np.testing.assert_allclose(rows[0, 0:3], [0, 0, 0], atol=1e-6)
+    np.testing.assert_allclose(rows[1, 0:3], [-0.5, -1.0, -1.5], atol=1e-6)
+    # identity rotation: diag(scale/radius)^2 = diag(1, 4, 9); order c00 c01 c02 c11 c12 c22
+    np.testing.assert_allclose(rows[0, 3:9], [1, 0, 0, 4, 0, 9], atol=1e-5)
+    # 90 degrees about z swaps the x and y extents
+    np.testing.assert_allclose(rows[1, 3:9], [4, 0, 0, 1, 0, 9], atol=1e-5)
+    np.testing.assert_allclose(rows[0, 9:13], [0.5, 0.5, 0.5, 0.5], atol=1e-6)
+    c0 = 0.28209479177387814  # base colour is left unclamped for the viewer's SH evaluation
+    np.testing.assert_allclose(rows[1, 9:12], [0.5 + 10 * c0, 0.5 - 10 * c0, 0.5], atol=1e-5)
+    np.testing.assert_allclose(rows[1, 13:22], rest[1, :9], atol=1e-6)
+    no_sh = np.frombuffer(pack_splats(rec, np.array([1.0, 2.0, 3.0]), 2.0), dtype="<f4")
+    np.testing.assert_allclose(no_sh.reshape(-1, SPLAT_FLOATS)[:, 13:22], 0.0)
+    assert pack_splats(rec[:0], np.zeros(3), 1.0) == b""
